@@ -57,6 +57,10 @@ Needs Node.js 22.20+. Without Node, copy `skill/` into your agent's skills folde
 
 Design decisions: [docs/decisions/](docs/decisions/).
 
+## Contributing
+
+Issues and PRs are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## License
 
 MIT. The models, ffmpeg and yt-dlp come under their own licenses: [docs/usage.md](docs/usage.md#licenses).
