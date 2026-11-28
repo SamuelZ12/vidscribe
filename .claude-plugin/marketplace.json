@@ -1,0 +1,14 @@
+{
+  "name": "vidscribe",
+  "description": "The vidscribe skill for the vidscribe CLI.",
+  "owner": {
+    "name": "Samuel Zhang"
+  },
+  "plugins": [
+    {
+      "name": "vidscribe",
+      "source": "./",
+      "description": "Local transcripts and video frames for AI agents on Apple Silicon. Needs vidscribe installed from the repo README."
+    }
+  ]
+}

@@ -47,7 +47,14 @@ txt transcripts print to stdout; the transcript and video paths go to stderr. On
 npx skills add SamuelZ12/vidscribe
 ```
 
-Needs Node.js 22.20+. Without Node, copy `skill/` into your agent's skills folder (Claude Code: `.claude/skills/vidscribe`).
+Needs Node.js 22.20+. Claude Code and Codex can also install it as a plugin:
+
+```sh
+claude plugin marketplace add SamuelZ12/vidscribe && claude plugin install vidscribe@vidscribe
+codex plugin marketplace add SamuelZ12/vidscribe && codex plugin add vidscribe@vidscribe
+```
+
+The plugin adds the skill only, so run `./install.sh` as well. Otherwise, copy `skill/` into your agent's skills folder (Claude Code: `.claude/skills/vidscribe`).
 
 ## Limits
 

@@ -36,10 +36,15 @@ done
 WANT_VIDEO=0
 (( ! AFLAG )) && [[ "$FMT" == "txt" || "$FMT" == "srt" ]] && WANT_VIDEO=1
 
+# a plugin install puts this script on PATH without running install.sh
+need() { command -v "$1" >/dev/null || { echo "vidscribe: $1 not found; install vidscribe first: https://github.com/SamuelZ12/vidscribe#install" >&2; exit 1; }; }
+need ffmpeg; need ffprobe
+
 mkdir -p "$OUTDIR"
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 
 if [[ "$SRC" =~ ^https?:// ]]; then
+  need yt-dlp
   if (( WANT_VIDEO )); then
     FORMATS="bv*[height<=720]+ba/b[height<=720]/b/bv[height<=720]/bv/ba"
   else
@@ -74,6 +79,7 @@ if [[ -z "$AUDIO" ]]; then
   echo "vidscribe: no audio track; writing an empty transcript" >&2
   : > "$OUT.srt"
 else
+  need mlx_audio.stt.generate
   WAV="$TMP/in16k.wav"
   ffmpeg -nostdin -loglevel error -y -i "$IN" -ac 1 -ar 16000 "$WAV"
   DUR="$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$WAV")"
