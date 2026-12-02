@@ -194,7 +194,7 @@ if not AUTO and "whisper" in sys.argv[sys.argv.index("--model") + 1].lower():
     from mlx_audio.stt.models.whisper.tokenizer import LANGUAGES, TO_LANGUAGE_CODE
     i = sys.argv.index("--language") + 1
     lang = sys.argv[i].lower()
-    code = lang if lang in LANGUAGES else TO_LANGUAGE_CODE.get(lang)
+    code = lang if lang in LANGUAGES else dict(TO_LANGUAGE_CODE, filipino="tl").get(lang)
     if code is None:
         sys.exit(f"vidscribe: Whisper does not know language {sys.argv[i]!r}; use a code (uk) or a name (Ukrainian)")
     sys.argv[i] = code
