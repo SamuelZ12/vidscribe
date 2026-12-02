@@ -100,6 +100,14 @@ import numpy as np
 import mlx.core as mx
 from mlx_audio.stt.generate import main
 AUTO = "--language" not in sys.argv  # no -l: detect the language of every piece (mlx-audio would force "en")
+# Qwen3-ASR's prompt wants full names: "language zh" is an unknown tag.
+# CODES is the reverse, for Whisper models, which take codes, not names (#22).
+NAMES = dict(zh="Chinese", en="English", yue="Cantonese", ar="Arabic", de="German", fr="French", es="Spanish",
+             pt="Portuguese", id="Indonesian", it="Italian", ko="Korean", ru="Russian", th="Thai", vi="Vietnamese",
+             ja="Japanese", tr="Turkish", hi="Hindi", ms="Malay", nl="Dutch", sv="Swedish", da="Danish", fi="Finnish",
+             pl="Polish", cs="Czech", fil="Filipino", tl="Filipino", fa="Persian", el="Greek", ro="Romanian",
+             hu="Hungarian", mk="Macedonian")
+CODES = {v.lower(): k for k, v in NAMES.items()}
 try:
     from mlx_audio.stt.models.qwen3_asr.qwen3_asr import Qwen3ASRModel as M
     piece = M._generate_single_chunk
@@ -122,12 +130,6 @@ try:
         t2, p2, g2 = run(self, audio[cut:], start + cut, max_tokens - g1, kw)
         t2 = self.extract_language(t2)[1] if t2.startswith("language ") else t2  # one language tag per piece
         return " ".join(t for t in (t1.strip(), t2.strip()) if t), p1 + p2, g1 + g2
-    # Qwen3-ASR's prompt wants full names: "language zh" is an unknown tag
-    NAMES = dict(zh="Chinese", en="English", yue="Cantonese", ar="Arabic", de="German", fr="French", es="Spanish",
-                 pt="Portuguese", id="Indonesian", it="Italian", ko="Korean", ru="Russian", th="Thai", vi="Vietnamese",
-                 ja="Japanese", tr="Turkish", hi="Hindi", ms="Malay", nl="Dutch", sv="Swedish", da="Danish", fi="Finnish",
-                 pl="Polish", cs="Czech", fil="Filipino", tl="Filipino", fa="Persian", el="Greek", ro="Romanian",
-                 hu="Hungarian", mk="Macedonian")
     def capped(self, audio, *, max_tokens, language=None, **kw):
         start = seen[0]; seen[0] += len(audio)
         # mlx-audio locks later pieces to the first one's language, so music after English speech
@@ -187,6 +189,30 @@ try:
     M._generate_chunks_batched = batched
 except (ImportError, AttributeError) as e:
     print(f"warning: mlx-audio changed, per-piece token cap off ({e})", file=sys.stderr)
+# --- language normalisation for non-Qwen3 models (#22) ---
+# Whisper models take a language code, not a full name: "-l English" is silently
+# ignored and the clip is auto-detected instead. Qwen3-ASR is the opposite — it
+# wants the full name, and capped()/batched() above map codes to names. So for
+# anything that is not a Qwen3 model, map a full name back to its code here, and
+# refuse an unknown name instead of letting the model silently ignore it.
+if "--language" in sys.argv:
+    _li = sys.argv.index("--language")
+    _lang = sys.argv[_li + 1]
+    _mi = sys.argv.index("--model") if "--model" in sys.argv else -1
+    _model = sys.argv[_mi + 1] if _mi >= 0 else "mlx-community/Qwen3-ASR-1.7B-8bit"
+    if "qwen3" not in _model.lower():
+        _low = _lang.lower()
+        if _low in NAMES or (len(_low) in (2, 3) and _low.isalpha()):
+            pass  # already a code (any 2-3 letter code, not just the ones Qwen3 knows)
+        elif _low in CODES:
+            sys.argv[_li + 1] = CODES[_low]
+        else:
+            _names = ", ".join(sorted(set(NAMES.values())))
+            print(f"vidscribe: unknown language {_lang!r} for model {_model} "
+                  f"(Whisper takes a code, e.g. uk, or one of: {_names})",
+                  file=sys.stderr)
+            sys.exit(1)
+# --- end language normalisation (#22) ---
 # mlx-audio drops --context (not a Qwen3-ASR generate() argument); the model's hotword field is system_prompt
 gen = {"language": None} if AUTO else {}
 if "--context" in sys.argv:
