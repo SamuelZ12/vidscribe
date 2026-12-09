@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# vidscribe: local multilingual speech-to-text (Qwen3-ASR 1.7B via mlx-audio).
+# vidscribe: local multilingual speech-to-text (Cohere Transcribe 2 via mlx-audio; Qwen3-ASR 1.7B for -c and other languages).
 # Usage: vidscribe <file-or-URL> [-o OUTDIR] [-l LANG] [-f txt|srt|vtt|json] [-c "hotwords"] [-m MODEL] [-a]
 # URLs (X, YouTube, etc.) are fetched with yt-dlp. Prints the transcript path; text to stdout for txt.
 # Video (-f txt|srt) writes srt + txt and prints the video's path, so an agent can look at the picture with ffmpeg.
@@ -7,7 +7,7 @@
 set -euo pipefail
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
 
-MODEL="${VIDSCRIBE_MODEL:-mlx-community/Qwen3-ASR-1.7B-8bit}"
+MODEL="${VIDSCRIBE_MODEL:-mlx-community/cohere-transcribe-2.0-8bit}"
 OUTDIR="${VIDSCRIBE_OUTDIR:-/tmp/vidscribe/transcripts}"
 # tmp is only cleared on reboot, so prune outputs older than 3 days (frames/ is left over from v1)
 for d in transcripts videos frames; do
@@ -32,6 +32,21 @@ while [[ $# -gt 0 ]]; do
     *) echo "unknown arg: $1" >&2; exit 1;;
   esac
 done
+# Cohere Transcribe 2 knows 14 languages and takes no hotwords: -c, or -l with another language, runs Qwen3-ASR
+if [[ "$MODEL" == *cohere-transcribe-2* ]]; then
+  WHY=""
+  (( ${#CTX_ARG[@]} )) && WHY="-c"
+  if (( ${#LANG_ARG[@]} )); then
+    case "$(tr '[:upper:]' '[:lower:]' <<< "${LANG_ARG[1]}")" in
+      en|english|zh|chinese|mandarin|ja|japanese|ko|korean|vi|vietnamese|ar|arabic|de|german|fr|french|it|italian|es|spanish|pt|portuguese|nl|dutch|pl|polish|el|greek) ;;
+      *) WHY="-l ${LANG_ARG[1]}";;
+    esac
+  fi
+  if [[ -n "$WHY" ]]; then
+    MODEL="mlx-community/Qwen3-ASR-1.7B-8bit"
+    echo "vidscribe: $WHY needs Qwen3-ASR; using $MODEL" >&2
+  fi
+fi
 # keep the video for txt and srt runs, unless -a (vtt/json give a transcript only)
 WANT_VIDEO=0
 (( ! AFLAG )) && [[ "$FMT" == "txt" || "$FMT" == "srt" ]] && WANT_VIDEO=1
@@ -187,6 +202,103 @@ try:
     M._generate_chunks_batched = batched
 except (ImportError, AttributeError) as e:
     print(f"warning: mlx-audio changed, per-piece token cap off ({e})", file=sys.stderr)
+# --- Cohere Transcribe 2 ---
+COHERE = dict(english="en", chinese="zh", mandarin="zh", japanese="ja", korean="ko", vietnamese="vi", arabic="ar",
+              german="de", french="fr", italian="it", spanish="es", portuguese="pt", dutch="nl", polish="pl", greek="el")
+if "cohere-transcribe-2" in sys.argv[sys.argv.index("--model") + 1].lower():
+    # bin/vidscribe already sent -c and other languages to Qwen3-ASR
+    if not AUTO:
+        i = sys.argv.index("--language") + 1
+        sys.argv[i] = COHERE.get(sys.argv[i].lower(), sys.argv[i].lower())
+    from mlx_audio.stt.models.base import STTOutput
+    from mlx_audio.stt.models.cohere_asr_v2 import cohere_asr_v2 as CO
+    from mlx_audio.stt.models.cohere_asr_v2.alignment import WordAligner, _is_chinese_or_japanese_script as cjk_text
+
+    def cues(text, words, a, b):
+        # One cue per sentence (or clause after 5 s), cut at 8 s or a 1 s pause. The aligner's words drop punctuation and, in Chinese,
+        # characters it has no label for, so they only give times: each cue's text is sliced from the transcript.
+        at, pos = [], 0
+        for w in words:
+            i = text.find(w["word"], pos)
+            if 0 <= i <= pos + 20:
+                at.append((i, w)); pos = i + len(w["word"])
+        groups, cur = [], []
+        for k, (i, w) in enumerate(at):
+            if cur and (w["start"] - cur[-1][1]["end"] > 1 or w["end"] - cur[0][1]["start"] > 8):
+                groups.append(cur); cur = []
+            cur.append((i, w))
+            tail = text[i + len(w["word"]) - 1:at[k + 1][0] if k + 1 < len(at) else len(text)]
+            took = w["end"] - cur[0][1]["start"]
+            if any(ch in ".?!\u3002\uff1f\uff01" for ch in tail) or (took > 5 and any(ch in ",\uff0c" for ch in tail)):
+                groups.append(cur); cur = []
+        groups += [cur] if cur else []
+        if not groups:
+            return [dict(start=a, end=b, text=text)]
+        cut = [0] + [g[0][0] for g in groups[1:]] + [len(text)]
+        return [dict(start=g[0][1]["start"], end=g[-1][1]["end"], text=text[cut[j]:cut[j + 1]].strip())
+                for j, g in enumerate(groups)]
+
+    def cohere_generate(self, audio, *, language=None, max_parallel_segments=8, **kw):
+        # Batched decoding: upstream decodes one 35 s piece at a time. Clean mode drops "um" and false starts
+        # (64-min talk: 3.97% word error rate, against 8.03% verbatim and 4.93% for Qwen3-ASR).
+        from mlx_audio.stt.utils import load_audio
+        sr, c = self.sample_rate, self.config
+        wav = load_audio(str(audio), sr=sr) if isinstance(audio, str) else mx.array(audio, dtype=mx.float32)
+        w = np.array(wav, dtype=np.float32)
+        prompt = self.prompt_tokens(language or "auto", "clean")
+        spans, pos = [], 0  # upstream's split: 35 s pieces, cut at the quietest 0.1 s of the last 5 s
+        while pos < len(w):
+            end = min(pos + 35 * sr, len(w))
+            if end < len(w):
+                e = np.convolve(np.square(w[end - 5 * sr:end]), np.ones(1600), "valid")[::1600]
+                end = end - 5 * sr + int(np.argmin(e)) * 1600
+            spans.append((pos, end)); pos = end
+        segs, gen = [], 0
+        for b0 in range(0, len(spans), max_parallel_segments):
+            group = spans[b0:b0 + max_parallel_segments]
+            feats, lens = self._frontend([wav[a:b] for a, b in group])
+            feats = feats.astype(self.model["encoder"].subsampler.layers[0].weight.dtype)
+            enc, valid, states = self.encode(feats, lens, timestamps=True)
+            memory, cache = self.model["decoder"].proj(enc), self.make_cache()
+            caps = [32 + int(25 * (b - a) / sr) for a, b in group]  # never binds on real speech; stops a loop
+            out, done = [[] for _ in group], [False] * len(group)
+            y = mx.argmax(self.decode(mx.array([prompt] * len(group)), memory, valid, cache)[:, -1], axis=-1)
+            mx.async_eval(y)
+            while not all(done):
+                nxt = mx.argmax(self.decode(y[:, None], memory, valid, cache)[:, -1], axis=-1)
+                mx.async_eval(nxt)  # the GPU runs the next step while Python reads this one
+                for i, t in enumerate(y.tolist()):
+                    if not done[i]:
+                        if t == c.eos_token_id:
+                            done[i] = True
+                        else:
+                            out[i].append(t); done[i] = len(out[i]) >= caps[i]
+                y = nxt
+            for i, (a, b) in enumerate(group):
+                text = self._tokenizer.decode(out[i], skip_special_tokens=True).strip()
+                gen += len(out[i])
+                if len(out[i]) >= caps[i]:
+                    span = "-".join(time.strftime("%H:%M:%S", time.gmtime(t / sr)) for t in (a, b))
+                    print(f"warning: transcript cut off in {span} (likely a repetition loop)", file=sys.stderr)
+                if not text:
+                    continue
+                n = int(lens[i].item())
+                try:  # word times from the model's own heads, run per piece on its unpadded frames
+                    ctc = self.word_timestamp_head[c.word_timestamp_layer](
+                        states[c.word_timestamp_layer][i:i + 1, :(n + 7) // 8].astype(mx.float32))
+                    bnd = self.word_boundary_head(states[c.word_boundary_layer][i:i + 1, :(n + 7) // 8].astype(
+                        mx.float32), feats[i:i + 1, :n].astype(mx.float32))
+                    al = "zh" if language in (None, "auto") and cjk_text(text) else language
+                    words = WordAligner(self._tokenizer).align(text, al, np.array(ctc[0]), np.array(bnd[0]), n, a / sr)
+                    segs += cues(text, [x for x in words if x["word"].strip()], a / sr, b / sr)
+                except ValueError:
+                    segs.append(dict(start=a / sr, end=b / sr, text=text))
+            del enc, memory, cache, states
+            mx.clear_cache()
+        sep = "" if language in ("ja", "zh") or cjk_text("".join(s["text"] for s in segs)) else " "
+        return STTOutput(text=sep.join(s["text"] for s in segs), segments=segs, language=language, generation_tokens=gen)
+    CO.Model.generate = cohere_generate
+# --- end Cohere Transcribe 2 ---
 # --- language normalisation (#22) ---
 # Whisper silently ignores a language it doesn't know ("-l English", "-l EN") and detects the language
 # instead, so map names to codes with mlx-audio's own Whisper table and refuse anything else.
@@ -234,7 +346,9 @@ PY
 fi
 
 # truncation check: model has silently stopped early on long media before
-if [[ -n "$AUDIO" && -f "$OUT.srt" ]]; then
+# (Qwen3-ASR only: Cohere's cues end where speech ends, so trailing applause would trip it, and each of its
+# pieces has its own token cap, which warns above)
+if [[ -n "$AUDIO" && -f "$OUT.srt" && "$MODEL" != *cohere-transcribe-2* ]]; then
   LAST="$(awk '/-->/ {split($0,a,"-->"); split(a[2],t,/[:,]/); last=t[1]*3600+t[2]*60+t[3]+t[4]/1000} END {print last+0}' "$OUT.srt")"
   awk -v l="${LAST:-0}" -v d="$DUR" 'BEGIN{ if (d-l > 30) printf "WARNING: last cue %.0fs < duration %.0fs; transcript ends early\n", l, d }' >&2
 fi
