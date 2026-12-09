@@ -446,3 +446,40 @@ Batch size sweep on the same WAV, runs alternated across sizes. The machine's lo
 - The smaller Qwen3-ASR keeps every language and flag, and makes about 20% more errors for about 37% less time. Mandarin was not measured.
 - Where the default's time goes, from profiled runs at 32 pieces per batch: decoding 16 to 18 s, the prompt pass 8 to 9 s, the audio encoder 7.5 s (one piece at a time), the spectrogram 2 s, and loading and startup about 4 s. Downloading the talk took 5 s and converting it to WAV 4 s.
 - **Decision: not built.** A 64-minute talk already transcribes in under a minute with the default, so neither model's accuracy loss earns its speed. `-m` runs either one.
+
+## Cohere Transcribe 2: default since 2026-12-09
+
+2026-12-09, Mac mini M5 Pro 64 GB, mlx-audio 0.6.10. `mlx-community/cohere-transcribe-2.0-8bit` in clean mode against `Qwen3-ASR-1.7B-8bit`, both with the language detected per piece, both through `bin/vidscribe` unless noted. Decision in [ADR-0010](decisions/0010-cohere-transcribe-2-default.md).
+
+Long media. Word or character error rate against human captions, scored as in "Faster models" (Mandarin: converted to simplified characters, punctuation removed):
+
+| Media | Cohere Transcribe 2 | Qwen3-ASR 1.7B |
+|---|---|---|
+| MIT talk `Unzc731iCUY`, 63:42, English, WER | 3.96% | 5.00% |
+| `bjO2ijV5izQ`, 17 min, Mandarin with English terms, CER | 3.21% | 3.70% |
+| `ive5H8hCBFs`, 7 min, Mandarin, CER | 1.67% | 6.56% |
+| `Pe6xbLd94z0`, 6 min, Mandarin with music, CER | 17.32% | 17.59% |
+
+Short clips, 100 random test clips per set, outside vidscribe (`model.generate`, language auto), error rate pooled over the set:
+
+| Set | Cohere Transcribe 2 | Qwen3-ASR 1.7B | Transcribe 2 Nano |
+|---|---|---|---|
+| FLEURS English, WER | 3.78% | 3.97% | 4.39% |
+| FLEURS Mandarin, CER | 3.72% | 4.18% | 5.57% |
+| ASCEND mixed Mandarin–English, CJK characters plus English words | 12.33% | 11.87% | 18.72% |
+
+- On ASCEND, Cohere kept more English words in Latin script ("hardware" where Qwen wrote 哈维尔, "sandwiches" where Qwen wrote 三文鱼 cheese). It lost clips under about 3 s that open in English: "那to be honest你觉得" came out as "not to be honest with each other". Cohere's docs say auto-detection needs about 4 s.
+- Verbatim mode scored 8.03% on the MIT talk. With "um", "uh" and similar fillers removed from both sides, the score was 5.02%: the captions leave fillers out.
+- Time, wall clock of `vidscribe <file> -a -f srt`, runs alternated with Qwen3-ASR:
+
+| Media | Cohere Transcribe 2 | Qwen3-ASR 1.7B |
+|---|---|---|
+| MIT talk WAV, 3 runs, load average under 2 | 26.2 to 26.7 s | 31.5 to 31.8 s |
+| 28-min Mandarin podcast WAV, 2 runs | 15.0 to 24.3 s | 15.8 to 20.9 s |
+| 1 to 5 min X clips (3 clips × 2 runs) | 1.3 to 3.0 s | 3.0 to 4.0 s |
+| MIT talk from its YouTube URL, `-a`, 2 runs | 35 to 38 s | 50 s (2026-11-22) |
+
+- The podcast runs overlapped other jobs (load average 5 to 7), so that row is a tie.
+- Upstream mlx-audio decodes Cohere's 35 s pieces one at a time: 45.8 s on the MIT talk. vidscribe decodes up to 32 together. On the talk, sizes 1 to 32 all scored 3.94% to 3.97%. The audio encoder takes about 15 s of the run at any batch size, and the bf16 weights were only 10% faster than 8-bit.
+- Word times cost little: 14 to 16 s of encoder time either way, and the srt cues are one sentence each. Before, a Qwen3-ASR cue covered a whole 30 s piece.
+- Peak GPU memory at 32 pieces: 5.9 GB.

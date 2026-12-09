@@ -24,3 +24,5 @@ jobs:
           fi
       - name: Test videos without audio tracks
         run: bash tests/silent-video.sh
+      - name: Test subtitle cues
+        run: bash tests/cues.sh
