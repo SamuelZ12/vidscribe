@@ -33,7 +33,10 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 # Cohere Transcribe 2 knows 14 languages and takes no hotwords: -c, or -l with another language, runs Qwen3-ASR
-if [[ "$MODEL" == *cohere-transcribe-2* ]]; then
+IS_COHERE=0
+[[ "$(tr '[:upper:]' '[:lower:]' <<< "$MODEL")" == *cohere-transcribe-2* ]] && IS_COHERE=1
+[[ ${#LANG_ARG[@]} -gt 0 && "$(tr '[:upper:]' '[:lower:]' <<< "${LANG_ARG[1]}")" == auto ]] && LANG_ARG=()
+if (( IS_COHERE )); then
   WHY=""
   (( ${#CTX_ARG[@]} )) && WHY="-c"
   if (( ${#LANG_ARG[@]} )); then
@@ -43,7 +46,7 @@ if [[ "$MODEL" == *cohere-transcribe-2* ]]; then
     esac
   fi
   if [[ -n "$WHY" ]]; then
-    MODEL="mlx-community/Qwen3-ASR-1.7B-8bit"
+    MODEL="mlx-community/Qwen3-ASR-1.7B-8bit"; IS_COHERE=0
     echo "vidscribe: $WHY needs Qwen3-ASR; using $MODEL" >&2
   fi
 fi
@@ -211,7 +214,10 @@ if "cohere-transcribe-2" in sys.argv[sys.argv.index("--model") + 1].lower():
         i = sys.argv.index("--language") + 1
         sys.argv[i] = COHERE.get(sys.argv[i].lower(), sys.argv[i].lower())
     from mlx_audio.stt.models.base import STTOutput
-    from mlx_audio.stt.models.cohere_asr_v2 import cohere_asr_v2 as CO
+    try:
+        from mlx_audio.stt.models.cohere_asr_v2 import cohere_asr_v2 as CO
+    except ModuleNotFoundError as e:
+        sys.exit(f"vidscribe: {e}; this mlx-audio predates Cohere Transcribe 2, so rerun install.sh (needs 0.6.10 or later)")
     from mlx_audio.stt.models.cohere_asr_v2.alignment import WordAligner, _is_chinese_or_japanese_script as cjk_text
 
     def cues(text, words, a, b):
@@ -229,14 +235,20 @@ if "cohere-transcribe-2" in sys.argv[sys.argv.index("--model") + 1].lower():
             cur.append((i, w))
             tail = text[i + len(w["word"]) - 1:at[k + 1][0] if k + 1 < len(at) else len(text)]
             took = w["end"] - cur[0][1]["start"]
-            if any(ch in ".?!\u3002\uff1f\uff01" for ch in tail) or (took > 5 and any(ch in ",\uff0c" for ch in tail)):
+            if any(ch in ".?!\u3002\uff1f\uff01\u061f" for ch in tail) or (took > 5 and any(ch in ",\uff0c\u3001\u060c" for ch in tail)):
                 groups.append(cur); cur = []
         groups += [cur] if cur else []
         if not groups:
             return [dict(start=a, end=b, text=text)]
         cut = [0] + [g[0][0] for g in groups[1:]] + [len(text)]
-        return [dict(start=g[0][1]["start"], end=g[-1][1]["end"], text=text[cut[j]:cut[j + 1]].strip())
-                for j, g in enumerate(groups)]
+        for j in range(1, len(cut) - 1):  # opening marks stay with the sentence they open
+            while cut[j] > cut[j - 1] and text[cut[j] - 1] in "\u00bf\u00a1(\u201c\u300c\u300e\u3010":
+                cut[j] -= 1
+        out = [dict(start=g[0][1]["start"], end=g[-1][1]["end"], text=text[cut[j]:cut[j + 1]].strip())
+               for j, g in enumerate(groups)]
+        if len(text) - pos > 20:  # matching stopped early: the unmatched rest runs to the piece's end
+            out[-1]["end"] = b
+        return out
 
     def cohere_generate(self, audio, *, language=None, max_parallel_segments=8, **kw):
         # Batched decoding: upstream decodes one 35 s piece at a time. Clean mode drops "um" and false starts
@@ -244,16 +256,15 @@ if "cohere-transcribe-2" in sys.argv[sys.argv.index("--model") + 1].lower():
         from mlx_audio.stt.utils import load_audio
         sr, c = self.sample_rate, self.config
         wav = load_audio(str(audio), sr=sr) if isinstance(audio, str) else mx.array(audio, dtype=mx.float32)
-        w = np.array(wav, dtype=np.float32)
         prompt = self.prompt_tokens(language or "auto", "clean")
         spans, pos = [], 0  # upstream's split: 35 s pieces, cut at the quietest 0.1 s of the last 5 s
-        while pos < len(w):
-            end = min(pos + 35 * sr, len(w))
-            if end < len(w):
-                e = np.convolve(np.square(w[end - 5 * sr:end]), np.ones(1600), "valid")[::1600]
+        while pos < len(wav):
+            end = min(pos + 35 * sr, len(wav))
+            if end < len(wav):
+                e = np.square(np.array(wav[end - 5 * sr:end], dtype=np.float32)).reshape(-1, 1600).sum(axis=1)
                 end = end - 5 * sr + int(np.argmin(e)) * 1600
             spans.append((pos, end)); pos = end
-        segs, gen = [], 0
+        segs, texts, gen = [], [], 0
         for b0 in range(0, len(spans), max_parallel_segments):
             group = spans[b0:b0 + max_parallel_segments]
             feats, lens = self._frontend([wav[a:b] for a, b in group])
@@ -282,6 +293,7 @@ if "cohere-transcribe-2" in sys.argv[sys.argv.index("--model") + 1].lower():
                     print(f"warning: transcript cut off in {span} (likely a repetition loop)", file=sys.stderr)
                 if not text:
                     continue
+                texts.append(text)
                 n = int(lens[i].item())
                 try:  # word times from the model's own heads, run per piece on its unpadded frames
                     ctc = self.word_timestamp_head[c.word_timestamp_layer](
@@ -295,8 +307,8 @@ if "cohere-transcribe-2" in sys.argv[sys.argv.index("--model") + 1].lower():
                     segs.append(dict(start=a / sr, end=b / sr, text=text))
             del enc, memory, cache, states
             mx.clear_cache()
-        sep = "" if language in ("ja", "zh") or cjk_text("".join(s["text"] for s in segs)) else " "
-        return STTOutput(text=sep.join(s["text"] for s in segs), segments=segs, language=language, generation_tokens=gen)
+        sep = "" if language in ("ja", "zh") or cjk_text("".join(texts)) else " "
+        return STTOutput(text=sep.join(texts), segments=segs, language=language, generation_tokens=gen)
     CO.Model.generate = cohere_generate
 # --- end Cohere Transcribe 2 ---
 # --- language normalisation (#22) ---
@@ -348,7 +360,7 @@ fi
 # truncation check: model has silently stopped early on long media before
 # (Qwen3-ASR only: Cohere's cues end where speech ends, so trailing applause would trip it, and each of its
 # pieces has its own token cap, which warns above)
-if [[ -n "$AUDIO" && -f "$OUT.srt" && "$MODEL" != *cohere-transcribe-2* ]]; then
+if [[ -n "$AUDIO" && -f "$OUT.srt" ]] && (( ! IS_COHERE )); then
   LAST="$(awk '/-->/ {split($0,a,"-->"); split(a[2],t,/[:,]/); last=t[1]*3600+t[2]*60+t[3]+t[4]/1000} END {print last+0}' "$OUT.srt")"
   awk -v l="${LAST:-0}" -v d="$DUR" 'BEGIN{ if (d-l > 30) printf "WARNING: last cue %.0fs < duration %.0fs; transcript ends early\n", l, d }' >&2
 fi

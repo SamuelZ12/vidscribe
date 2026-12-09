@@ -6,7 +6,7 @@ export PATH="$HOME/.local/bin:$PATH"
 command -v mlx_audio.stt.generate >/dev/null || { echo "skip: mlx-audio not installed"; exit 0; }
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
-export VIDSCRIBE_OUTDIR="$tmp/text"
+export VIDSCRIBE_OUTDIR="$tmp/text"; unset VIDSCRIBE_MODEL
 say -o "$tmp/hi.aiff" "Hello there, this is a test." 2>/dev/null \
   || ffmpeg -nostdin -loglevel error -f lavfi -i sine=frequency=440:duration=2 "$tmp/hi.aiff"
 
@@ -23,3 +23,5 @@ check cohere -l zh
 check qwen -l th
 check qwen -l Hindi
 check qwen -c "Letta, Qwen"
+check cohere -l AuTo
+check qwen -m mlx-community/Cohere-Transcribe-2.0-8bit -c "Letta"
