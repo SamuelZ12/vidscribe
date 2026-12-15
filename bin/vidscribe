@@ -1,36 +1,84 @@
 #!/usr/bin/env bash
-# vidscribe: local multilingual speech-to-text (Cohere Transcribe 2 via mlx-audio; Qwen3-ASR 1.7B for -c and other languages).
-# Usage: vidscribe <file-or-URL> [-o OUTDIR] [-l LANG] [-f txt|srt|vtt|json] [-c "hotwords"] [-m MODEL] [-a]
-# URLs (X, YouTube, etc.) are fetched with yt-dlp. Prints the transcript path; text to stdout for txt.
-# Video (-f txt|srt) writes srt + txt and prints the video's path, so an agent can look at the picture with ffmpeg.
-# Downloaded videos stay in /tmp/vidscribe/videos/ for 3 days; local files are used where they are. -a/--audio-only: transcript only (URLs ask yt-dlp for audio only).
 set -euo pipefail
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
 
+if [[ $# == 1 && $1 =~ ^(-v|-V|--version)$ ]]; then
+  script=$0
+  while [[ -L "$script" ]]; do
+    link=$(readlink "$script")
+    if [[ "$link" == /* ]]; then script=$link; else script=$(dirname "$script")/$link; fi
+  done
+  root=$(dirname "$script")/..
+  if [[ -e "$root/.git" ]]; then git -C "$root" rev-parse --short HEAD 2>/dev/null || echo dev
+  else echo dev; fi
+  exit 0
+fi
+
 MODEL="${VIDSCRIBE_MODEL:-mlx-community/cohere-transcribe-2.0-8bit}"
 OUTDIR="${VIDSCRIBE_OUTDIR:-/tmp/vidscribe/transcripts}"
+usage='vidscribe <file-or-URL> [-a|--audio-only] [-f txt|srt|vtt|json] [--timed] [--preview] [-o DIR] [-l LANG] [-c "hotwords"] [-m MODEL]'
+fail() { printf 'error: %s\n' "$1" >&2; exit 1; }
+invalid() { printf 'error: %s\nhelp: %s\n' "$1" "$usage" >&2; exit 2; }
+if (( ! $# )); then
+  bin=$0; [[ $bin == /* ]] || bin=$PWD/$bin
+  printf 'bin: %s\ndescription: Transcribe a file or URL locally on Apple Silicon.\nmodel: %s\noutput: %s\n' "${bin/#$HOME/~}" "$MODEL" "$OUTDIR"
+  for cmd in ffmpeg ffprobe mlx_audio.stt.generate yt-dlp python3; do
+    command -v "$cmd" >/dev/null || printf 'missing: %s (run ./install.sh)\n' "$cmd"
+  done
+  echo 'help: vidscribe <file-or-URL> --timed'
+  exit 0
+fi
+SRC=; FMT=; LANG_ARG=(); CTX_ARG=(); AFLAG=0; TIMED=0; PREVIEW=0
+while (( $# )); do
+  case "$1" in
+    -h|--help) cat <<HELP
+$usage
+  -a, --audio-only  Skip video retention. URLs request audio only.
+  -f FORMAT         txt (default, stdout), srt, vtt or json. txt and srt keep video by default.
+  --timed           Print cue times and text. Selects srt.
+  --preview         Print up to 1200 characters of txt or --timed. Files stay complete.
+  -o DIR            Transcript directory (default: $OUTDIR)
+  -l LANG           Language name or code (default: auto)
+  -c "hotwords"     Bias rare names with Qwen3-ASR (default: none)
+  -m MODEL          Model ID (default: $MODEL)
+  -v, -V, --version Source revision
+  -h, --help        Show help
+vidscribe talk.mp4 --timed
+vidscribe "<URL>" -a --preview
+vidscribe memo.m4a -l zh -f srt -o ~/transcripts
+HELP
+      exit 0;;
+    -o|-l|-f|-c|-m)
+      [[ ${2:-} == --help || ${2:-} == -h ]] && { shift; continue; }
+      [[ -n ${2:-} && $2 != -* ]] || invalid "$1 needs a value"
+      case "$1" in
+        -o) OUTDIR=$2;;
+        -l) LANG_ARG=(--language "$2");;
+        -f) FMT=$2; case $FMT in txt|srt|json|vtt) ;; *) invalid "unknown format: $FMT";; esac;;
+        -c) CTX_ARG=(--context "$2");;
+        -m) MODEL=$2;;
+      esac
+      shift;;
+    -v|--at|--scan) invalid "$1 picture mode was removed. Run vidscribe <video> and use ffmpeg on the video path";;
+    -a|--audio-only) AFLAG=1;;
+    --timed) TIMED=1;;
+    --preview) PREVIEW=1;;
+    -*) invalid "unknown flag: $1";;
+    *) [[ -z $SRC && -n $1 ]] || invalid "unexpected argument: $1"; SRC=$1;;
+  esac
+  shift
+done
+[[ -n $SRC ]] || invalid 'missing file or URL'
+if (( TIMED )); then
+  [[ -z $FMT || $FMT == srt ]] || invalid '--timed requires -f srt or no -f'
+  FMT=srt
+fi
+FMT=${FMT:-txt}
+if (( PREVIEW && ! TIMED )) && [[ $FMT != txt ]]; then invalid '--preview requires txt or --timed'; fi
+[[ $SRC =~ ^https?:// || -f $SRC ]] || fail "no such file: $SRC. Pass a local file or an https:// URL"
 # tmp is only cleared on reboot, so prune outputs older than 3 days (frames/ is left over from v1)
 for d in transcripts videos frames; do
   [[ -d "/tmp/vidscribe/$d" ]] && find "/tmp/vidscribe/$d" -mindepth 1 -maxdepth 1 -mtime +3 -exec rm -rf {} + 2>/dev/null || true
-done
-FMT="txt"; LANG_ARG=(); CTX_ARG=(); AFLAG=0
-
-[[ $# -ge 1 ]] || { sed -n '2,6p' "$0"; exit 1; }
-removed() { echo "vidscribe: $1 was removed (docs/decisions/0009-drop-picture-commands.md); run ffmpeg on the video path a normal run prints" >&2; exit 1; }
-case "$1" in -h|--help) sed -n '2,6p' "$0"; exit 0;; -v|--at|--scan) removed "$1";; esac
-SRC="$1"; shift
-while [[ $# -gt 0 ]]; do
-  case "$1" in
-    -o) OUTDIR="$2"; shift 2;;
-    -l) LANG_ARG=(--language "$2"); shift 2;;
-    -f) FMT="$2"; shift 2;;
-    -c) CTX_ARG=(--context "$2"); shift 2;;
-    -m) MODEL="$2"; shift 2;;
-    -v|--at|--scan) removed "$1";;
-    -a|--audio-only) AFLAG=1; shift;;
-    -h|--help) sed -n '2,6p' "$0"; exit 0;;
-    *) echo "unknown arg: $1" >&2; exit 1;;
-  esac
 done
 # Cohere Transcribe 2 knows 14 languages and takes no hotwords: -c, or -l with another language, runs Qwen3-ASR
 IS_COHERE=0
@@ -55,11 +103,11 @@ WANT_VIDEO=0
 (( ! AFLAG )) && [[ "$FMT" == "txt" || "$FMT" == "srt" ]] && WANT_VIDEO=1
 
 # a plugin install puts this script on PATH without running install.sh
-need() { command -v "$1" >/dev/null || { echo "vidscribe: $1 not found; install vidscribe first: https://github.com/SamuelZ12/vidscribe#install" >&2; exit 1; }; }
+need() { command -v "$1" >/dev/null || fail "missing $1. Run ./install.sh (https://github.com/SamuelZ12/vidscribe#install)"; }
 need ffmpeg; need ffprobe
 
-mkdir -p "$OUTDIR"
-TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+mkdir -p "$OUTDIR" 2>/dev/null && [[ -w $OUTDIR ]] || fail "cannot write $OUTDIR. Use -o <writable-dir>"
+TMP="$(mktemp -d 2>/dev/null)" || fail "cannot create temporary files. Check TMPDIR and free space"; trap 'rm -rf "$TMP"' EXIT
 
 if [[ "$SRC" =~ ^https?:// ]]; then
   need yt-dlp
@@ -71,11 +119,16 @@ if [[ "$SRC" =~ ^https?:// ]]; then
   # Probe the downloaded streams before asking ffmpeg to extract audio.
   # --no-playlist: a watch?v=…&list=… link fetches that one video, not the whole playlist.
   IN="$(yt-dlp -q --no-warnings --no-playlist --no-simulate --no-mtime --print after_move:filepath \
-    -f "$FORMATS" --merge-output-format mp4 -o "$TMP/%(id)s.%(ext)s" "$SRC")"
+    -f "$FORMATS" --merge-output-format mp4 -o "$TMP/%(id)s.%(ext)s" "$SRC" </dev/null 2>"$TMP/download")" || {
+    if grep -Eqi 'login|sign in|private|cookies|403' "$TMP/download"; then
+      fail 'access denied. Pass a local copy of the media instead'
+    fi
+    fail 'download failed. Check the URL and connection or pass a local file'
+  }
   IN="${IN%%$'\n'*}"  # first file only (an X post with several videos is still a playlist)
+  [[ -f $IN ]] || fail "no media downloaded. Pass a direct media URL or local file"
   NAME="$(basename "${IN%.*}")"
 else
-  [[ -f "$SRC" ]] || { echo "no such file: $SRC" >&2; exit 1; }
   IN="$SRC"; NAME="$(basename "${SRC%.*}")"
 fi
 OUT="$OUTDIR/$NAME"
@@ -88,19 +141,17 @@ if (( WANT_VIDEO )) || [[ -z "$AUDIO" ]]; then
 fi
 if [[ -z "$AUDIO" ]]; then
   if [[ -z "$VIDEO" ]]; then
-    echo "vidscribe: no usable audio or video stream" >&2
-    exit 1
+    fail 'no usable audio or video stream. Pass a playable audio or video file'
   elif (( ! KEEP_VIDEO )); then
-    echo "vidscribe: no audio track to transcribe" >&2
-    exit 1
+    fail 'no audio track to transcribe. Omit -a and use -f txt to keep the video'
   fi
-  echo "vidscribe: no audio track; writing an empty transcript" >&2
-  : > "$OUT.srt"
+  { : > "$OUT.srt"; } 2>/dev/null || fail "cannot write $OUT.srt. Use -o <writable-dir>"
+  RUNFMT=srt; DUR=; MLXPY=python3
 else
   need mlx_audio.stt.generate
   WAV="$TMP/in16k.wav"
-  ffmpeg -nostdin -loglevel error -y -i "$IN" -ac 1 -ar 16000 "$WAV"
-  DUR="$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$WAV")"
+  ffmpeg -nostdin -loglevel error -y -i "$IN" -ac 1 -ar 16000 "$WAV" 2>/dev/null || fail 'cannot decode audio. Check free space or pass a playable local copy'
+  DUR="$(ffprobe -v quiet -show_entries format=duration -of csv=p=0 "$WAV")" || fail 'cannot read audio duration. Pass a playable local copy'
   RUNFMT="$FMT"; (( KEEP_VIDEO )) && RUNFMT="srt"
   # mlx-audio spends one --max-tokens budget (default 8192) on the whole file: dense speech ran out
   # after ~13-55 min, and a repetition loop ("oh, oh, ..." over applause) could burn it all. So give the
@@ -111,9 +162,10 @@ else
   MAXTOK="$(awk -v d="$DUR" 'BEGIN{ printf "%d", 8192 + 32*d }')"
   # Pieces decoded 32 at a time: 2.6x faster on a 64-min talk, 6.1 GB peak GPU memory; 8 fits Macs under 16 GB.
   BATCH=$(( $(sysctl -n hw.memsize) >= 16 * 1024 ** 3 ? 32 : 8 ))
-  "$MLXPY" - --model "$MODEL" --audio "$WAV" --output-path "$OUT" --format "$RUNFMT" --max-tokens "$MAXTOK" --max-parallel-segments "$BATCH" \
-    ${LANG_ARG[@]+"${LANG_ARG[@]}"} ${CTX_ARG[@]+"${CTX_ARG[@]}"} >&2 <<'PY'
-import sys, time, json
+  if ! "$MLXPY" - --model "$MODEL" --audio "$WAV" --output-path "$OUT" --format "$RUNFMT" --max-tokens "$MAXTOK" --max-parallel-segments "$BATCH" \
+    ${LANG_ARG[@]+"${LANG_ARG[@]}"} ${CTX_ARG[@]+"${CTX_ARG[@]}"} 3>&2 >"$TMP/model" 2>&1 <<'PY'
+import sys, time, json, os
+diagnostics = os.fdopen(3, "w", buffering=1)
 import numpy as np
 import mlx.core as mx
 from mlx_audio.stt.generate import main
@@ -138,7 +190,7 @@ try:
             return text, p, g
         if len(audio) < 8 * sr:
             span = "-".join(time.strftime("%H:%M:%S", time.gmtime(t / sr)) for t in (start, start + len(audio)))
-            print(f"warning: transcript cut off in {span} (likely a repetition loop)", file=sys.stderr)
+            print(f"warning: transcript cut off in {span} (likely a repetition loop)", file=diagnostics)
             return text, p, g
         lo, hi, w = len(audio) // 4, 3 * len(audio) // 4, sr // 10  # quietest 100 ms in the middle half
         cut = lo + int(np.argmin(np.convolve(np.square(audio[lo:hi], dtype=np.float32), np.ones(w), "valid"))) + w // 2
@@ -203,8 +255,8 @@ try:
             mx.clear_cache()
         return texts, gens, prompts, [True] * len(chunks)
     M._generate_chunks_batched = batched
-except (ImportError, AttributeError) as e:
-    print(f"warning: mlx-audio changed, per-piece token cap off ({e})", file=sys.stderr)
+except (ImportError, AttributeError):
+    print("warning: per-piece token cap off. Rerun ./install.sh", file=diagnostics)
 # --- Cohere Transcribe 2 ---
 COHERE = dict(english="en", chinese="zh", mandarin="zh", japanese="ja", korean="ko", vietnamese="vi", arabic="ar",
               german="de", french="fr", italian="it", spanish="es", portuguese="pt", dutch="nl", polish="pl", greek="el")
@@ -290,7 +342,7 @@ if "cohere-transcribe-2" in sys.argv[sys.argv.index("--model") + 1].lower():
                 gen += len(out[i])
                 if len(out[i]) >= caps[i]:
                     span = "-".join(time.strftime("%H:%M:%S", time.gmtime(t / sr)) for t in (a, b))
-                    print(f"warning: transcript cut off in {span} (likely a repetition loop)", file=sys.stderr)
+                    print(f"warning: transcript cut off in {span} (likely a repetition loop)", file=diagnostics)
                 if not text:
                     continue
                 texts.append(text)
@@ -333,24 +385,69 @@ if gen:
 sys.argv[0] = "mlx_audio.stt.generate"
 main()
 PY
+  then
+    if grep -q '^vidscribe: Whisper does not know language' "$TMP/model"; then
+      invalid "unknown Whisper language. Use -l auto or a language such as -l uk"
+    elif grep -Eqi 'ModuleNotFoundError|ImportError|rerun install.sh' "$TMP/model"; then
+      fail 'transcription installation incomplete. Rerun ./install.sh'
+    elif grep -Eqi 'out of memory|allocation failed' "$TMP/model"; then
+      fail 'not enough memory. Close other apps or use a smaller model with -m'
+    fi
+    fail "transcription failed. Check the model (-m $MODEL), network access for first use and available disk space"
+  fi
+fi
+
+VIEW_DURATION=$DUR
+if (( TIMED && KEEP_VIDEO )); then
+  VIEW_DURATION=$(ffprobe -v quiet -show_entries format=duration -of csv=p=0 "$IN" || true)
+fi
+if [[ $RUNFMT != txt ]] || (( PREVIEW )); then
+  need "$MLXPY"
+  "$MLXPY" - "$OUT.$RUNFMT" "$OUT.$FMT" "$KEEP_VIDEO" "$TIMED" "$PREVIEW" "$VIEW_DURATION" "$AUDIO" \
+    3>&2 >"$TMP/view" 2>/dev/null <<'PY' || fail "cannot read or write transcript. Check free space and -o directory"
+import json, os, re, sys
+from pathlib import Path
+
+source, output, video, timed, preview, duration, has_audio = sys.argv[1:]
+source = Path(source)
+text = source.read_text(encoding='utf-8')
+if source.suffix in ('.srt', '.vtt'):
+    cues = []
+    for block in re.split(r'\n\s*\n', text.strip()):
+        rows = block.strip().splitlines()
+        for i, row in enumerate(rows):
+            if '-->' in row:
+                cues.append((row.split('-->')[0].strip(), ' '.join(rows[i+1:]).strip()))
+                break
+    text = ''.join(line + '\n' for _, line in cues)
+    if video == '1':
+        source.with_suffix('.txt').write_text(text, encoding='utf-8')
+    if timed == '1':
+        print(f'cues: {len(cues)}')
+        if duration and duration != 'N/A':
+            print(f'duration: {float(duration):.2f}s')
+        text = ''.join(f'[{start.split(",")[0]}] {line}\n' for start, line in cues)
+elif source.suffix == '.json':
+    text = json.loads(text).get('text', '')
+if not text.strip():
+    message = 'speech: none detected' if has_audio else 'vidscribe: no audio track; writing an empty transcript'
+    print(message, file=os.fdopen(3, 'w'))
+if timed == '1' or preview == '1':
+    if preview == '1' and len(text) > 1200:
+        print(text[:1200])
+        print(f'truncated: 1200 of {len(text)} characters. Read {output} for the full transcript')
+    else:
+        print(text, end='')
+PY
+elif ! LC_ALL=C grep -q '[^[:space:]]' "$OUT.txt"; then
+  echo 'speech: none detected' >&2
 fi
 
 if (( KEEP_VIDEO )); then
-  # txt from the srt, one cue per line
-  python3 - "$OUT.srt" "$OUT.txt" <<'PY'
-import re, sys
-srt, txt = sys.argv[1:]
-lines = []
-for blk in re.split(r'\n\s*\n', open(srt, encoding='utf-8').read().strip()):
-    rows = blk.strip().splitlines()
-    for i, row in enumerate(rows):
-        if '-->' in row:
-            lines.append(' '.join(rows[i+1:]).strip()); break
-open(txt, 'w', encoding='utf-8').write(''.join(l + '\n' for l in lines))
-PY
   # downloads are bulky: keep them in /tmp (cleared on reboot; pruned at startup after 3 days)
   if [[ "$IN" == "$TMP"/* ]]; then
-    mkdir -p /tmp/vidscribe/videos; VID="/tmp/vidscribe/videos/$(basename "$IN")"; mv -f "$IN" "$VID"
+    VID="/tmp/vidscribe/videos/$(basename "$IN")"
+    { mkdir -p /tmp/vidscribe/videos && mv -f "$IN" "$VID"; } 2>/dev/null || fail 'cannot save video. Check free space or use -a'
   elif [[ "$IN" == /* ]]; then VID="$IN"
   else VID="$PWD/$IN"
   fi
@@ -360,11 +457,12 @@ fi
 # truncation check: model has silently stopped early on long media before
 # (Qwen3-ASR only: Cohere's cues end where speech ends, so trailing applause would trip it, and each of its
 # pieces has its own token cap, which warns above)
-if [[ -n "$AUDIO" && -f "$OUT.srt" ]] && (( ! IS_COHERE )); then
+if [[ -n "$AUDIO" && $RUNFMT == srt && -f "$OUT.srt" ]] && (( ! IS_COHERE )); then
   LAST="$(awk '/-->/ {split($0,a,"-->"); split(a[2],t,/[:,]/); last=t[1]*3600+t[2]*60+t[3]+t[4]/1000} END {print last+0}' "$OUT.srt")"
   awk -v l="${LAST:-0}" -v d="$DUR" 'BEGIN{ if (d-l > 30) printf "WARNING: last cue %.0fs < duration %.0fs; transcript ends early\n", l, d }' >&2
 fi
 
 echo "transcript: $OUT.$FMT" >&2
-[[ "$FMT" == "txt" ]] && cat "$OUT.$FMT"
+if (( TIMED || PREVIEW )); then cat "$TMP/view"
+elif [[ $FMT == txt ]]; then cat "$OUT.txt"; fi
 exit 0

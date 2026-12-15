@@ -1,15 +1,19 @@
 # Usage
 
 ```
-vidscribe <file-or-URL> [-o DIR] [-l LANG] [-f txt|srt|vtt|json] [-c "hotwords"] [-m MODEL] [-a]
-vidscribe -h | --help
+vidscribe <file-or-URL> [-o DIR] [-l LANG] [-f txt|srt|vtt|json] [-c "hotwords"] [-m MODEL] [-a] [--timed] [--preview]
+vidscribe -h | --help | -v | -V | --version
 ```
 
+- With no arguments, vidscribe shows its path, model, output directory and missing tools. `-v`, `-V` and `--version` print the short Git revision, or `dev` outside a checkout.
+- `--timed` selects `-f srt` and prints the total cue count, duration when available and each cue with its start time in whole seconds. Use the file for exact timestamps. `-a --timed` works on audio alone.
+- `--preview` limits plain or timed text on stdout to 1200 characters. Only a truncated preview adds the total length and full file path. The files never change with this flag.
+- Paths and diagnostics go to stderr. Exit status 0 means success, including no speech detected. Status 1 means processing failed. Status 2 means invalid arguments.
 - Transcripts go to `/tmp/vidscribe/transcripts/<name>.<fmt>`; txt is also printed to stdout. Use `-o DIR` to keep them elsewhere.
 - A video input (a video stream, checked with ffprobe; URLs are downloaded as video, up to 720p) writes srt + txt and prints `video: <path>` to stderr, so an agent can look at the picture with `ffmpeg`. Downloaded videos are saved as `/tmp/vidscribe/videos/<id>.<ext>`; a local file is used where it is. Audio files, including mp3/m4a with cover art, give a transcript only.
 - A video with no audio track gets empty srt and txt files and its video path. Transcript-only runs require audio.
 - `-a`/`--audio-only`: transcript only; URLs ask yt-dlp for audio only. `-f vtt|json` also gives a transcript only.
-- `-v`, `--at` and `--scan` were removed in November 2026 ([ADR-0009](decisions/0009-drop-picture-commands.md)). To keep using them, check out the `v1` tag.
+- Picture modes `-v`, `--at` and `--scan` were removed in November 2026 ([ADR-0009](decisions/0009-drop-picture-commands.md)). To keep using them, check out the `v1` tag.
 - The default model is Cohere Transcribe 2 ([ADR-0010](decisions/0010-cohere-transcribe-2-default.md)). It knows 14 languages: English, Chinese, Japanese, Korean, Vietnamese, Arabic, German, French, Italian, Spanish, Portuguese, Dutch, Polish and Greek. srt cues follow its word times, one sentence each.
 - The language is detected separately in every ~35 s piece, so mixed-language media and music breaks need no flag. `-l zh|en|...` (or the full name, `-l Chinese`) forces one language. `-l` with any other language (`-l th`, `-l Hindi`), or `-c`, runs Qwen3-ASR 1.7B instead and says so on stderr: Cohere takes no hotwords. With Qwen3-ASR, `-m mlx-community/Qwen3-ASR-1.7B-8bit -l en` keeps English terms in Hindi speech in Latin script. With a Whisper model (`-m ...whisper...`), any of its 99 languages works by code or name (`-l uk`, `-l Ukrainian`), and one it doesn't know stops the run instead of being silently ignored. `-c "Letta, Qwen"` biases rare names (Qwen3-ASR only); `-m` picks another mlx-audio model.
 - Long media is transcribed to the end. Applause or music can show up as a short run of one repeated word ("oh, oh, oh"). `warning: transcript cut off in 00:12:03-00:12:09` means the model got stuck there (almost always such a loop): that stretch keeps only its first words, and the rest of the file is unaffected. With Qwen3-ASR, a `WARNING: last cue ... < duration` line means the transcript ends before the media does: either the model stopped early or there is no speech near the end.
