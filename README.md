@@ -24,7 +24,9 @@ Make sure `~/.local/bin` is on your `PATH`, then check with `vidscribe -h`. Upda
 ## Usage
 
 ```sh
-vidscribe talk.mp4                                     # transcript; the video path goes to stderr
+vidscribe talk.mp4                                     # full text on stdout
+vidscribe talk.mp4 --timed                             # duration, cue count and timestamped text
+vidscribe talk.mp4 --preview                           # first 1200 characters, full file on disk
 vidscribe "https://www.youtube.com/watch?v=<id>"       # downloads the video too
 vidscribe "https://www.youtube.com/watch?v=<id>" -a    # transcript only
 vidscribe memo.m4a -f srt -o ~/transcripts             # srt, kept outside /tmp
@@ -39,7 +41,11 @@ transcript: /tmp/vidscribe/transcripts/jNQXAC9IVRw.txt
 All right, so here we are, one of the elephants. Cool thing about these guys is that they have really, really, really long trunks, and that's that's cool. And that's pretty much all there is to say.
 ```
 
-txt transcripts print to stdout; the transcript and video paths go to stderr. On an M5 Pro Mac mini, a 64-minute lecture took about 35 s, download included. Outputs stay in `/tmp/vidscribe/` for 3 days. The default model is Cohere Transcribe 2 (14 languages). For another language, pass `-l` and vidscribe uses Qwen3-ASR (~30 languages); for the rest, use `-m mlx-community/whisper-large-v3-turbo-asr-fp16`. Full reference: [docs/usage.md](docs/usage.md).
+Use `--timed` to cite speech or find a frame without opening the `.srt`. Combine it with `-a` to skip the video or `--preview` for a short sample. If the sample cuts off, the last line gives the total character count and the file to read. No second transcription is needed.
+
+Plain `txt` prints in full. `-f srt`, `-f vtt` and `-f json` write files without printing their contents. Paths, warnings and errors go to stderr. Run `vidscribe` to check the installation, `vidscribe --help` for examples or `vidscribe --version` for the source revision.
+
+On an M5 Pro Mac mini, a 64-minute lecture took about 35 s, download included. Outputs stay in `/tmp/vidscribe/` for 3 days. The default model is Cohere Transcribe 2 (14 languages). For another language, pass `-l` and vidscribe uses Qwen3-ASR (~30 languages); for the rest, use `-m mlx-community/whisper-large-v3-turbo-asr-fp16`. Full reference: [docs/usage.md](docs/usage.md).
 
 ## Agent skill
 
@@ -60,7 +66,7 @@ The plugin adds the skill only, so run `./install.sh` as well. Otherwise, copy `
 
 - Speech only: music and other sounds aren't described.
 - No OCR: agents read on-screen text from frames they take with `ffmpeg`.
-- Coarse timing: each `.srt` cue covers a ~30 s piece of audio, with no word timestamps, so a spoken moment is located only to within that piece.
+- Timing varies by model. Cohere usually gives sentence-level cues. Other models can group about 30 seconds of speech in one cue.
 
 Design decisions: [docs/decisions/](docs/decisions/).
 
