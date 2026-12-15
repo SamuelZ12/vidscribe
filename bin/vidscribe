@@ -9,7 +9,9 @@ if [[ $# == 1 && $1 =~ ^(-v|-V|--version)$ ]]; then
     if [[ "$link" == /* ]]; then script=$link; else script=$(dirname "$script")/$link; fi
   done
   root=$(dirname "$script")/..
-  if [[ -e "$root/.git" ]]; then git -C "$root" rev-parse --short HEAD 2>/dev/null || echo dev
+  if [[ -e "$root/.git" ]]; then
+    unset GIT_DIR GIT_COMMON_DIR
+    git -C "$root" rev-parse --short HEAD 2>/dev/null || echo dev
   else echo dev; fi
   exit 0
 fi
@@ -18,7 +20,7 @@ MODEL="${VIDSCRIBE_MODEL:-mlx-community/cohere-transcribe-2.0-8bit}"
 OUTDIR="${VIDSCRIBE_OUTDIR:-/tmp/vidscribe/transcripts}"
 usage='vidscribe <file-or-URL> [-a|--audio-only] [-f txt|srt|vtt|json] [--timed] [--preview] [-o DIR] [-l LANG] [-c "hotwords"] [-m MODEL]'
 fail() { printf 'error: %s\n' "$1" >&2; exit 1; }
-invalid() { printf 'error: %s\nhelp: %s\n' "$1" "$usage" >&2; exit 2; }
+invalid() { printf 'help: %s\nerror: %s\n' "$usage" "$1" >&2; exit 2; }
 if (( ! $# )); then
   bin=$0; [[ $bin == /* ]] || bin=$PWD/$bin
   printf 'bin: %s\ndescription: Transcribe a file or URL locally on Apple Silicon.\nmodel: %s\noutput: %s\n' "${bin/#$HOME/~}" "$MODEL" "$OUTDIR"
@@ -120,7 +122,7 @@ if [[ "$SRC" =~ ^https?:// ]]; then
   # --no-playlist: a watch?v=…&list=… link fetches that one video, not the whole playlist.
   IN="$(yt-dlp -q --no-warnings --no-playlist --no-simulate --no-mtime --print after_move:filepath \
     -f "$FORMATS" --merge-output-format mp4 -o "$TMP/%(id)s.%(ext)s" "$SRC" </dev/null 2>"$TMP/download")" || {
-    if grep -Eqi 'login|sign in|private|cookies|403' "$TMP/download"; then
+    if grep -Eqi 'login required|sign in|private video|video is private|only available for registered users|cookies for the authentication|HTTP Error 403' "$TMP/download"; then
       fail 'access denied. Pass a local copy of the media instead'
     fi
     fail 'download failed. Check the URL and connection or pass a local file'
@@ -150,7 +152,8 @@ if [[ -z "$AUDIO" ]]; then
 else
   need mlx_audio.stt.generate
   WAV="$TMP/in16k.wav"
-  ffmpeg -nostdin -loglevel error -y -i "$IN" -ac 1 -ar 16000 "$WAV" 2>/dev/null || fail 'cannot decode audio. Check free space or pass a playable local copy'
+  ffmpeg -nostdin -loglevel error -y -i "$IN" -ac 1 -ar 16000 "$WAV" 2>"$TMP/decode" || fail 'cannot decode audio. Check free space or pass a playable local copy'
+  if [[ -s $TMP/decode ]]; then echo 'warning: audio decoding errors. Parts of the transcript may be missing' >&2; fi
   DUR="$(ffprobe -v quiet -show_entries format=duration -of csv=p=0 "$WAV")" || fail 'cannot read audio duration. Pass a playable local copy'
   RUNFMT="$FMT"; (( KEEP_VIDEO )) && RUNFMT="srt"
   # mlx-audio spends one --max-tokens budget (default 8192) on the whole file: dense speech ran out
@@ -162,7 +165,7 @@ else
   MAXTOK="$(awk -v d="$DUR" 'BEGIN{ printf "%d", 8192 + 32*d }')"
   # Pieces decoded 32 at a time: 2.6x faster on a 64-min talk, 6.1 GB peak GPU memory; 8 fits Macs under 16 GB.
   BATCH=$(( $(sysctl -n hw.memsize) >= 16 * 1024 ** 3 ? 32 : 8 ))
-  if ! "$MLXPY" - --model "$MODEL" --audio "$WAV" --output-path "$OUT" --format "$RUNFMT" --max-tokens "$MAXTOK" --max-parallel-segments "$BATCH" \
+  if ! "$MLXPY" - --model "$MODEL" --audio "$WAV" --output-path "$TMP/result" --format "$RUNFMT" --max-tokens "$MAXTOK" --max-parallel-segments "$BATCH" \
     ${LANG_ARG[@]+"${LANG_ARG[@]}"} ${CTX_ARG[@]+"${CTX_ARG[@]}"} 3>&2 >"$TMP/model" 2>&1 <<'PY'
 import sys, time, json, os
 diagnostics = os.fdopen(3, "w", buffering=1)
@@ -395,6 +398,10 @@ PY
     fi
     fail "transcription failed. Check the model (-m $MODEL), network access for first use and available disk space"
   fi
+  [[ -f "$TMP/result.$RUNFMT" ]] || fail 'no transcript produced. Check the model and rerun ./install.sh'
+  if [[ -d "$OUT.$RUNFMT" ]] || ! mv -f "$TMP/result.$RUNFMT" "$OUT.$RUNFMT" 2>/dev/null; then
+    fail 'cannot save transcript. Check free space and -o directory'
+  fi
 fi
 
 VIEW_DURATION=$DUR
@@ -422,16 +429,16 @@ if source.suffix in ('.srt', '.vtt'):
     text = ''.join(line + '\n' for _, line in cues)
     if video == '1':
         source.with_suffix('.txt').write_text(text, encoding='utf-8')
-    if timed == '1':
-        print(f'cues: {len(cues)}')
-        if duration and duration != 'N/A':
-            print(f'duration: {float(duration):.2f}s')
-        text = ''.join(f'[{start.split(",")[0]}] {line}\n' for start, line in cues)
 elif source.suffix == '.json':
     text = json.loads(text).get('text', '')
 if not text.strip():
     message = 'speech: none detected' if has_audio else 'vidscribe: no audio track; writing an empty transcript'
     print(message, file=os.fdopen(3, 'w'))
+if timed == '1':
+    print(f'cues: {len(cues)}')
+    if duration and duration != 'N/A':
+        print(f'duration: {float(duration):.2f}s')
+    text = ''.join(f'[{start.split(",")[0]}] {line}\n' for start, line in cues)
 if timed == '1' or preview == '1':
     if preview == '1' and len(text) > 1200:
         print(text[:1200])
@@ -439,8 +446,11 @@ if timed == '1' or preview == '1':
     else:
         print(text, end='')
 PY
-elif ! LC_ALL=C grep -q '[^[:space:]]' "$OUT.txt"; then
-  echo 'speech: none detected' >&2
+else
+  LC_ALL=C grep -q '[^[:space:]]' "$OUT.txt" 2>/dev/null || {
+    [[ $? == 1 ]] || fail "cannot read $OUT.txt. Check the -o directory"
+    echo 'speech: none detected' >&2
+  }
 fi
 
 if (( KEEP_VIDEO )); then
