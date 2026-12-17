@@ -4,13 +4,13 @@ Issues and pull requests are welcome. Issues labeled [`good first issue`](https:
 
 ## Reporting a bug
 
-Include the command you ran, your Mac's chip and memory, your macOS version, and everything vidscribe printed to stderr. If the input is public, link it.
+Include the command you ran, your CPU and memory, your OS version, and everything vidscribe printed to stderr. If the input is public, link it.
 
 ## Making a change
 
-You need an Apple Silicon Mac. Clone the repo and run `./install.sh`. It links `bin/vidscribe` into `~/.local/bin`, so your edits take effect right away.
+Use an Apple Silicon Mac or [Linux](docs/usage.md#linux). Clone the repo and run `./install.sh`. It links `bin/vidscribe` into `~/.local/bin`, so your edits take effect right away.
 
-The whole tool is one Bash script, `bin/vidscribe`. Before opening a PR, run:
+The CLI and MLX adapter live in `bin/vidscribe`. Linux uses `lib/vidscribe_linux.py`. Before opening a PR, run:
 
 ```sh
 tests/silent-video.sh
@@ -19,6 +19,8 @@ tests/silent-video.sh
 It takes about a second, needs only `ffmpeg`, and exits 0 when it passes. If you changed how speech is transcribed, also run vidscribe on a real video or two and say in the PR what you checked.
 
 Use [Conventional Commits](https://www.conventionalcommits.org) (`fix: ...`, `docs: ...`) and keep each PR to one change.
+
+On Linux `tests/output.sh` synthesizes speech with the `flite` filter included in Ubuntu's FFmpeg. To run `tests/model-choice.sh` locally, allow a first download of Whisper Turbo. CI records the arguments passed to Whisper instead.
 
 ## Changing a default
 

@@ -14,12 +14,26 @@ vidscribe -h | --help | -v | -V | --version
 - A video with no audio track gets empty srt and txt files and its video path. Transcript-only runs require audio.
 - `-a`/`--audio-only`: transcript only; URLs ask yt-dlp for audio only. `-f vtt|json` also gives a transcript only.
 - Picture modes `-v`, `--at` and `--scan` were removed in November 2026 ([ADR-0009](decisions/0009-drop-picture-commands.md)). To keep using them, check out the `v1` tag.
-- The default model is Cohere Transcribe 2 ([ADR-0010](decisions/0010-cohere-transcribe-2-default.md)). It knows 14 languages: English, Chinese, Japanese, Korean, Vietnamese, Arabic, German, French, Italian, Spanish, Portuguese, Dutch, Polish and Greek. srt cues follow its word times, one sentence each.
-- The language is detected separately in every ~35 s piece, so mixed-language media and music breaks need no flag. `-l zh|en|...` (or the full name, `-l Chinese`) forces one language. `-l` with any other language (`-l th`, `-l Hindi`), or `-c`, runs Qwen3-ASR 1.7B instead and says so on stderr: Cohere takes no hotwords. With Qwen3-ASR, `-m mlx-community/Qwen3-ASR-1.7B-8bit -l en` keeps English terms in Hindi speech in Latin script. With a Whisper model (`-m ...whisper...`), any of its 99 languages works by code or name (`-l uk`, `-l Ukrainian`), and one it doesn't know stops the run instead of being silently ignored. `-c "Letta, Qwen"` biases rare names (Qwen3-ASR only); `-m` picks another mlx-audio model.
+- The default is [Cohere Transcribe 2 Nano on Linux](decisions/0011-linux-speech.md) and [Cohere Transcribe 2 on Mac](decisions/0010-cohere-transcribe-2-default.md). Both know 14 languages: English, Chinese, Japanese, Korean, Vietnamese, Arabic, German, French, Italian, Spanish, Portuguese, Dutch, Polish and Greek. srt cues follow its word times, one sentence each.
+- The language is detected separately in every ~35 s piece, so mixed-language media and music breaks need no flag. `-l zh|en|...` (or the full name, `-l Chinese`) forces one language. For another language (`-l th`, `-l Hindi`) or hotwords (`-c "Letta, Qwen"`), vidscribe switches models and tells you on stderr. Cohere does not take hotwords.
+- Linux switches to faster-whisper Large v3 Turbo. `-m turbo` selects it directly. In auto mode it detects the language of each segment. Pass a name or code to force it, for example `-l Ukrainian` or `-l uk`. Unknown languages stop the run. Hotwords bias decoding but do not guarantee a spelling.
+- Mac switches to Qwen3-ASR 1.7B. `-m mlx-community/Qwen3-ASR-1.7B-8bit -l en` keeps English terms in Hindi speech in Latin script. `-m` also accepts other mlx-audio models. With Whisper, use a language name or code as on Linux.
 - Long media is transcribed to the end. Applause or music can show up as a short run of one repeated word ("oh, oh, oh"). `warning: transcript cut off in 00:12:03-00:12:09` means the model got stuck there (almost always such a loop): that stretch keeps only its first words, and the rest of the file is unaffected. With Qwen3-ASR, a `WARNING: last cue ... < duration` line means the transcript ends before the media does: either the model stopped early or there is no speech near the end.
 - Old outputs in `/tmp/vidscribe` (transcripts, videos, and v1's frames folders) are pruned after 3 days, checked at the start of each run.
 
 ## Install
+
+### Linux
+
+Use x86_64 or arm64 Linux with glibc, Python 3.11+ including `venv`, and `ffmpeg` with `ffprobe`. On Ubuntu 24.04, install `python3-venv ffmpeg` with apt. If running as root on Debian or Ubuntu, `./install.sh` runs that step too. Otherwise run the installer as your own user. It needs no root access if those packages are present.
+
+`./install.sh` creates a virtual environment under `~/.local/share/vidscribe`, installs yt-dlp, ONNX Runtime and faster-whisper, and unpacks the pinned Nano export there. It links the CLI to `~/.local/bin/vidscribe`. Keep the checkout and rerun the installer after dependency changes. For full YouTube support install [Deno](https://deno.com/) on `PATH`. The first Whisper run downloads its weights to the Hugging Face cache (~1.6 GB for Turbo). For local files, Nano works offline after installation.
+
+**NVIDIA, unmeasured.** On x86_64 Linux with a compatible GPU, driver, CUDA 12 cuBLAS and cuDNN 9 on the library path, run `vidscribe talk.mp4 -m turbo --timed`. faster-whisper uses CUDA float16 when CTranslate2 and these libraries are available. Otherwise it uses CPU int8. Set `CUDA_VISIBLE_DEVICES=''` to force CPU. Nano always uses the CPU. See [faster-whisper's GPU requirements](https://github.com/SYSTRAN/faster-whisper#gpu) and [CTranslate2 hardware support](https://opennmt.net/CTranslate2/hardware_support.html). The ARM Linux wheels are CPU-only.
+
+Uninstall by removing `~/.local/bin/vidscribe` and `~/.local/share/vidscribe`. Whisper weights stay in the Hugging Face cache.
+
+### Mac
 
 Requirements: an Apple Silicon Mac (M1 or later; MLX doesn't run on Intel or Linux), `uv`, `ffmpeg` (with `ffprobe`), `yt-dlp`, [`mlx-audio`](https://github.com/Blaizzy/mlx-audio), and `python3` to write the txt transcript of a video (standard library only; the Xcode Command Line Tools one is enough).
 
@@ -34,4 +48,6 @@ Uninstall: `rm ~/.local/bin/vidscribe` and `uv tool uninstall mlx-audio`. The mo
 
 ## Licenses
 
-`mlx-community/cohere-transcribe-2.0-8bit` (default) is converted from [`CohereLabs/cohere-transcribe-2.0`](https://huggingface.co/CohereLabs/cohere-transcribe-2.0), Apache 2.0. `mlx-community/Qwen3-ASR-1.7B-8bit` is converted from [`Qwen/Qwen3-ASR-1.7B`](https://huggingface.co/Qwen/Qwen3-ASR-1.7B), Apache 2.0. `mlx-community/whisper-large-v3-turbo-asr-fp16` is converted from OpenAI's [`whisper-large-v3-turbo`](https://huggingface.co/openai/whisper-large-v3-turbo), MIT (the original's; the MLX copy states none). `ffmpeg` and `yt-dlp` come under their own licenses.
+The Linux default uses [Whisperian's ONNX export](https://huggingface.co/whisperian/cohere-transcribe-2.0-nano-onnx) of [Cohere Transcribe 2 Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) under Apache 2.0. The installer keeps the export's license and notice with the model. [faster-whisper](https://github.com/SYSTRAN/faster-whisper) and the [Turbo weights](https://huggingface.co/dropbox-dash/faster-whisper-large-v3-turbo) are MIT.
+
+`mlx-community/cohere-transcribe-2.0-8bit` (Mac default) is converted from [`CohereLabs/cohere-transcribe-2.0`](https://huggingface.co/CohereLabs/cohere-transcribe-2.0), Apache 2.0. `mlx-community/Qwen3-ASR-1.7B-8bit` is converted from [`Qwen/Qwen3-ASR-1.7B`](https://huggingface.co/Qwen/Qwen3-ASR-1.7B), Apache 2.0. `mlx-community/whisper-large-v3-turbo-asr-fp16` is converted from OpenAI's [`whisper-large-v3-turbo`](https://huggingface.co/openai/whisper-large-v3-turbo), MIT (the original's; the MLX copy states none). `ffmpeg` and `yt-dlp` come under their own licenses.

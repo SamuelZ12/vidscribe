@@ -1,6 +1,6 @@
 # vidscribe
 
-Lets AI agents watch videos, locally on Apple Silicon. Give it a file or any URL yt-dlp handles. It returns a transcript and, for video, the path of the video file, so the agent can look at the picture with `ffmpeg`. Videos without an audio track get an empty transcript and the path. Runs on-device with [MLX](https://github.com/ml-explore/mlx): no API keys, no cloud.
+Lets AI agents watch videos, locally on Apple Silicon Macs and Linux. Give it a file or any URL yt-dlp handles. It returns a transcript and, for video, the path of the video file, so the agent can look at the picture with `ffmpeg`. Videos without an audio track get an empty transcript and the path. Speech recognition runs on-device. No API keys or hosted models.
 
 ## Does it help?
 
@@ -12,7 +12,8 @@ Tables, method, and limits: [docs/benchmark.md](docs/benchmark.md). Every run us
 
 ## Install
 
-Needs an Apple Silicon Mac and [Homebrew](https://brew.sh). The default model (~2.5 GB) downloads on first run.
+- **Linux** (x86_64 or arm64): Python 3.11+ with `venv` and FFmpeg. On Ubuntu 24.04, run `sudo apt install python3-venv ffmpeg` first. The installer downloads Cohere Transcribe 2 Nano and needs about 1 GB installed. No GPU required.
+- **Apple Silicon Mac**: [Homebrew](https://brew.sh). MLX downloads Cohere Transcribe 2 (~2.5 GB) on first use.
 
 ```sh
 git clone https://github.com/SamuelZ12/vidscribe.git
@@ -45,7 +46,9 @@ Use `--timed` to cite speech or find a frame without opening the `.srt`. Combine
 
 Plain `txt` prints in full. `-f srt`, `-f vtt` and `-f json` write files without printing their contents. Paths, warnings and errors go to stderr. Run `vidscribe` to check the installation, `vidscribe --help` for examples or `vidscribe --version` for the source revision.
 
-On an M5 Pro Mac mini, a 64-minute lecture took about 35 s, download included. Outputs stay in `/tmp/vidscribe/` for 3 days. The default model is Cohere Transcribe 2 (14 languages). For another language, pass `-l` and vidscribe uses Qwen3-ASR (~30 languages); for the rest, use `-m mlx-community/whisper-large-v3-turbo-asr-fp16`. Full reference: [docs/usage.md](docs/usage.md).
+A 64-minute lecture took about 35 s on an M5 Pro Mac mini and [131 s on Linux with four ARM CPUs](docs/measurements.md#linux-speech-models), download included. Outputs stay in `/tmp/vidscribe/` for 3 days.
+
+Both defaults detect 14 languages, including Mandarin. For another language or to bias names with `-c`, vidscribe switches to Whisper Turbo on Linux or Qwen3-ASR on Mac. To use an NVIDIA GPU on Linux, see [`-m turbo` and CUDA requirements](docs/usage.md#linux). Full [usage](docs/usage.md).
 
 ## Agent skill
 
