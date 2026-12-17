@@ -28,3 +28,51 @@ jobs:
         run: bash tests/cues.sh
       - name: Test CLI contracts
         run: bash tests/cli.sh
+
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    concurrency:
+      group: linux-${{ matrix.os }}-${{ github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v5
+        with:
+          path: ~/.local/share/vidscribe/0f160e8363f4febc59b4d8524a12239995f25b5f
+          key: nano-${{ hashFiles('lib/install_linux.py') }}
+      - name: Install Nano and FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg python3-venv
+          ./install.sh
+      - name: Test CLI fixtures, language names and speech output
+        run: |
+          tests/cli.sh
+          tests/cues.sh
+          tests/language-names.sh
+          tests/output.sh
+          tests/silent-video.sh
+      - name: Check model routing without downloading Whisper
+        run: |
+          export WHISPER_CALLS="$RUNNER_TEMP/whisper-calls"
+          export PYTHONPATH="$PWD/.github/fixtures"
+          tests/model-choice.sh
+          ffmpeg -v error -f lavfi -i sine=duration=1 "$RUNNER_TEMP/tone.wav"
+          bin/vidscribe "$RUNNER_TEMP/tone.wav" -m turbo -l English
+          status=0
+          bin/vidscribe "$RUNNER_TEMP/tone.wav" -m distil-large-v3 -l fr || status=$?
+          test "$status" = 2
+          diff -u - "$WHISPER_CALLS" <<'EXPECTED'
+          turbo th None False
+          turbo hi None False
+          turbo None Letta, Qwen True
+          turbo None Letta True
+          turbo en None False
+          EXPECTED

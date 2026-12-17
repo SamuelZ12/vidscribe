@@ -16,15 +16,32 @@ if [[ $# == 1 && $1 =~ ^(-v|-V|--version)$ ]]; then
   exit 0
 fi
 
-MODEL="${VIDSCRIBE_MODEL:-mlx-community/cohere-transcribe-2.0-8bit}"
+VENV="$HOME/.local/share/vidscribe"
+if [[ $OSTYPE == linux* ]] && { [[ -x $VENV/bin/python ]] || ! command -v mlx_audio.stt.generate >/dev/null; }; then
+  BACKEND=linux
+  export PATH="$HOME/.local/bin:$VENV/bin:$PATH" OPENBLAS_NUM_THREADS=1 PYTHONSAFEPATH=1
+  STT="$VENV/bin/python"
+  PLATFORM=Linux
+  DEFAULT=whisperian/cohere-transcribe-2.0-nano-onnx
+  FALLBACK=turbo
+  HOTWORDS=Whisper
+else
+  BACKEND=mlx
+  STT=mlx_audio.stt.generate
+  PLATFORM='Apple Silicon'
+  DEFAULT=mlx-community/cohere-transcribe-2.0-8bit
+  FALLBACK=mlx-community/Qwen3-ASR-1.7B-8bit
+  HOTWORDS=Qwen3-ASR
+fi
+MODEL="${VIDSCRIBE_MODEL:-$DEFAULT}"
 OUTDIR="${VIDSCRIBE_OUTDIR:-/tmp/vidscribe/transcripts}"
 usage='vidscribe <file-or-URL> [-a|--audio-only] [-f txt|srt|vtt|json] [--timed] [--preview] [-o DIR] [-l LANG] [-c "hotwords"] [-m MODEL]'
 fail() { printf 'error: %s\n' "$1" >&2; exit 1; }
 invalid() { printf 'help: %s\nerror: %s\n' "$usage" "$1" >&2; exit 2; }
 if (( ! $# )); then
   bin=$0; [[ $bin == /* ]] || bin=$PWD/$bin
-  printf 'bin: %s\ndescription: Transcribe a file or URL locally on Apple Silicon.\nmodel: %s\noutput: %s\n' "${bin/#$HOME/~}" "$MODEL" "$OUTDIR"
-  for cmd in ffmpeg ffprobe mlx_audio.stt.generate yt-dlp python3; do
+  printf 'bin: %s\ndescription: Transcribe a file or URL locally on %s.\nmodel: %s\noutput: %s\n' "${bin/#$HOME/~}" "$PLATFORM" "$MODEL" "$OUTDIR"
+  for cmd in ffmpeg ffprobe "$STT" yt-dlp python3; do
     command -v "$cmd" >/dev/null || printf 'missing: %s (run ./install.sh)\n' "$cmd"
   done
   echo 'help: vidscribe <file-or-URL> --timed'
@@ -41,7 +58,7 @@ $usage
   --preview         Print up to 1200 characters of txt or --timed. Files stay complete.
   -o DIR            Transcript directory (default: $OUTDIR)
   -l LANG           Language name or code (default: auto)
-  -c "hotwords"     Bias rare names with Qwen3-ASR (default: none)
+  -c "hotwords"     Bias rare names with $HOTWORDS (default: none)
   -m MODEL          Model ID (default: $MODEL)
   -v, -V, --version Source revision
   -h, --help        Show help
@@ -82,9 +99,11 @@ if (( PREVIEW && ! TIMED )) && [[ $FMT != txt ]]; then invalid '--preview requir
 for d in transcripts videos frames; do
   [[ -d "/tmp/vidscribe/$d" ]] && find "/tmp/vidscribe/$d" -mindepth 1 -maxdepth 1 -mtime +3 -exec rm -rf {} + 2>/dev/null || true
 done
-# Cohere Transcribe 2 knows 14 languages and takes no hotwords: -c, or -l with another language, runs Qwen3-ASR
+# Cohere Transcribe 2 knows 14 languages and takes no hotwords.
 IS_COHERE=0
-[[ "$(tr '[:upper:]' '[:lower:]' <<< "$MODEL")" == *cohere-transcribe-2* ]] && IS_COHERE=1
+if [[ $MODEL == "$DEFAULT" || ( $BACKEND == mlx && "$(tr '[:upper:]' '[:lower:]' <<< "$MODEL")" == *cohere-transcribe-2* ) ]]; then
+  IS_COHERE=1
+fi
 [[ ${#LANG_ARG[@]} -gt 0 && "$(tr '[:upper:]' '[:lower:]' <<< "${LANG_ARG[1]}")" == auto ]] && LANG_ARG=()
 if (( IS_COHERE )); then
   WHY=""
@@ -96,8 +115,8 @@ if (( IS_COHERE )); then
     esac
   fi
   if [[ -n "$WHY" ]]; then
-    MODEL="mlx-community/Qwen3-ASR-1.7B-8bit"; IS_COHERE=0
-    echo "vidscribe: $WHY needs Qwen3-ASR; using $MODEL" >&2
+    MODEL="$FALLBACK"; IS_COHERE=0
+    echo "vidscribe: $WHY needs $HOTWORDS; using $MODEL" >&2
   fi
 fi
 # keep the video for txt and srt runs, unless -a (vtt/json give a transcript only)
@@ -148,9 +167,9 @@ if [[ -z "$AUDIO" ]]; then
     fail 'no audio track to transcribe. Omit -a and use -f txt to keep the video'
   fi
   { : > "$OUT.srt"; } 2>/dev/null || fail "cannot write $OUT.srt. Use -o <writable-dir>"
-  RUNFMT=srt; DUR=; MLXPY=python3
+  RUNFMT=srt; DUR=; PYTHON=python3
 else
-  need mlx_audio.stt.generate
+  need "$STT"
   WAV="$TMP/in16k.wav"
   ffmpeg -nostdin -loglevel error -y -i "$IN" -ac 1 -ar 16000 "$WAV" 2>"$TMP/decode" || fail 'cannot decode audio. Check free space or pass a playable local copy'
   if [[ -s $TMP/decode ]]; then echo 'warning: audio decoding errors. Parts of the transcript may be missing' >&2; fi
@@ -161,119 +180,26 @@ else
   # file a budget that never binds, and cap each ~30 s piece at 25 tok/s instead (real speech peaks ~16).
   # A piece that hits its cap was cut off (the end token is never counted): split it at its quietest
   # point and redo the halves, so a loop shrinks to a few seconds; one still capped under 8 s is warned.
-  MLXPY="$(sed -n '1s/^#!//p' "$(command -v mlx_audio.stt.generate)")"
+  PYTHON="$STT"
+  if [[ $BACKEND == mlx ]]; then PYTHON="$(sed -n '1s/^#!//p' "$(command -v "$STT")")"; fi
   MAXTOK="$(awk -v d="$DUR" 'BEGIN{ printf "%d", 8192 + 32*d }')"
   # Pieces decoded 32 at a time: 2.6x faster on a 64-min talk, 6.1 GB peak GPU memory; 8 fits Macs under 16 GB.
-  BATCH=$(( $(sysctl -n hw.memsize) >= 16 * 1024 ** 3 ? 32 : 8 ))
-  if ! "$MLXPY" - --model "$MODEL" --audio "$WAV" --output-path "$TMP/result" --format "$RUNFMT" --max-tokens "$MAXTOK" --max-parallel-segments "$BATCH" \
+  BATCH=8
+  if [[ $BACKEND == mlx ]] && (( $(sysctl -n hw.memsize 2>/dev/null || echo 0) >= 16 * 1024 ** 3 )); then BATCH=32; fi
+  if ! VIDSCRIBE_BACKEND=$BACKEND IS_COHERE=$IS_COHERE "$PYTHON" - --model "$MODEL" --audio "$WAV" --output-path "$TMP/result" --format "$RUNFMT" --max-tokens "$MAXTOK" --max-parallel-segments "$BATCH" \
     ${LANG_ARG[@]+"${LANG_ARG[@]}"} ${CTX_ARG[@]+"${CTX_ARG[@]}"} 3>&2 >"$TMP/model" 2>&1 <<'PY'
 import sys, time, json, os
 diagnostics = os.fdopen(3, "w", buffering=1)
 import numpy as np
-import mlx.core as mx
-from mlx_audio.stt.generate import main
 AUTO = "--language" not in sys.argv  # no -l: detect the language of every piece (mlx-audio would force "en")
-# Qwen3-ASR's prompt wants full names: "language zh" is an unknown tag
-NAMES = dict(zh="Chinese", en="English", yue="Cantonese", ar="Arabic", de="German", fr="French", es="Spanish",
-             pt="Portuguese", id="Indonesian", it="Italian", ko="Korean", ru="Russian", th="Thai", vi="Vietnamese",
-             ja="Japanese", tr="Turkish", hi="Hindi", ms="Malay", nl="Dutch", sv="Swedish", da="Danish", fi="Finnish",
-             pl="Polish", cs="Czech", fil="Filipino", tl="Filipino", fa="Persian", el="Greek", ro="Romanian",
-             hu="Hungarian", mk="Macedonian")
-try:
-    from mlx_audio.stt.models.qwen3_asr.qwen3_asr import Qwen3ASRModel as M
-    piece = M._generate_single_chunk
-    seen = [0]  # samples in earlier pieces, for warning times
-    def run(self, audio, start, max_tokens, kw):
-        sr = self.sample_rate
-        cap = min(max_tokens, 32 + int(25 * len(audio) / sr))
-        if cap <= 0:
-            return "", 0, 0
-        text, p, g = piece(self, audio, max_tokens=cap, **kw)
-        if g < cap:
-            return text, p, g
-        if len(audio) < 8 * sr:
-            span = "-".join(time.strftime("%H:%M:%S", time.gmtime(t / sr)) for t in (start, start + len(audio)))
-            print(f"warning: transcript cut off in {span} (likely a repetition loop)", file=diagnostics)
-            return text, p, g
-        lo, hi, w = len(audio) // 4, 3 * len(audio) // 4, sr // 10  # quietest 100 ms in the middle half
-        cut = lo + int(np.argmin(np.convolve(np.square(audio[lo:hi], dtype=np.float32), np.ones(w), "valid"))) + w // 2
-        t1, p1, g1 = run(self, audio[:cut], start, max_tokens, kw)
-        t2, p2, g2 = run(self, audio[cut:], start + cut, max_tokens - g1, kw)
-        t2 = self.extract_language(t2)[1] if t2.startswith("language ") else t2  # one language tag per piece
-        return " ".join(t for t in (t1.strip(), t2.strip()) if t), p1 + p2, g1 + g2
-    def capped(self, audio, *, max_tokens, language=None, **kw):
-        start = seen[0]; seen[0] += len(audio)
-        # mlx-audio locks later pieces to the first one's language, so music after English speech
-        # looped as "oh, oh, ..."; detect per piece instead (upstream strips only the first piece's tag)
-        lang = None if AUTO else NAMES.get(language.lower(), language)
-        text, p, g = run(self, audio, start, max_tokens, dict(kw, language=lang))
-        if AUTO and language is not None and text.startswith("language "):
-            text = self.extract_language(text)[1]
-        return text, p, g
-    M._generate_single_chunk = capped
-    from mlx_audio.lm.models.cache import KVCache
-    # mlx-audio's batched loop has no per-piece cap, so one looping piece would stall its batch until the
-    # file budget ran out, and 0.5.x keeps later pieces' language tags. Here each piece gets the cap above;
-    # one that hits it is redone alone and unpadded by run(), since silence padding can cause the loop.
-    def batched(self, chunks, *, max_tokens, sampler, logits_processors, language, system_prompt, batch_size, verbose):
-        sr, eos = self.sample_rate, self._eos_token_ids()
-        lang = None if AUTO else NAMES.get(language.lower(), language)
-        texts, gens, prompts = [], [], []
-        for b0 in range(0, len(chunks), batch_size):
-            group = chunks[b0:b0 + batch_size]
-            pad_to = max(len(a) for a, _ in group)
-            caps = [32 + int(25 * len(a) / sr) for a, _ in group]
-            embeds = []
-            for a, _ in group:
-                feats, fmask, n = self._preprocess_audio(np.pad(a, (0, pad_to - len(a))))
-                ids = self._build_prompt(n, lang, system_prompt)
-                embeds.append(self._build_inputs_embeds(ids, self.get_audio_features(feats, fmask))[0])
-            x = mx.stack(embeds)
-            cache = [KVCache() for _ in range(self.config.text_config.num_hidden_layers)]
-            hidden = self.model(inputs_embeds=x, cache=cache)[:, -1:, :]
-            head = self.lm_head if self.lm_head is not None else self.model.embed_tokens.as_linear
-            y = sampler(head(hidden)[:, -1, :]); mx.async_eval(y)
-            out, done = [[] for _ in group], [False] * len(group)
-            while not all(done):
-                nxt = sampler(self._forward_with_embeds(self.model.embed_tokens(y[:, None]), cache)[:, -1, :])
-                mx.async_eval(nxt)  # the GPU runs the next step while Python reads this one
-                for i, t in enumerate(y.tolist()):
-                    if done[i]:
-                        continue
-                    if t in eos:
-                        done[i] = True
-                    else:
-                        out[i].append(t); done[i] = len(out[i]) >= caps[i]
-                y = nxt
-            width = x.shape[1]
-            del x, embeds, cache, hidden  # free the batch before any retry
-            for i, (a, off) in enumerate(group):
-                text, p, g = self._tokenizer.decode(out[i], skip_special_tokens=True), width, len(out[i])
-                if g >= caps[i]:
-                    text, p, g = run(self, a, int(off * sr), max_tokens, dict(
-                        sampler=sampler, logits_processors=logits_processors, language=lang, system_prompt=system_prompt))
-                if AUTO and b0 + i and text.startswith("language "):
-                    text = self.extract_language(text)[1]  # upstream reads the first piece's tag
-                texts.append(text); gens.append(g); prompts.append(p)
-            mx.clear_cache()
-        return texts, gens, prompts, [True] * len(chunks)
-    M._generate_chunks_batched = batched
-except (ImportError, AttributeError):
-    print("warning: per-piece token cap off. Rerun ./install.sh", file=diagnostics)
 # --- Cohere Transcribe 2 ---
 COHERE = dict(english="en", chinese="zh", mandarin="zh", japanese="ja", korean="ko", vietnamese="vi", arabic="ar",
               german="de", french="fr", italian="it", spanish="es", portuguese="pt", dutch="nl", polish="pl", greek="el")
-if "cohere-transcribe-2" in sys.argv[sys.argv.index("--model") + 1].lower():
-    # bin/vidscribe already sent -c and other languages to Qwen3-ASR
+is_cohere = os.environ["IS_COHERE"] == "1"
+if is_cohere:
     if not AUTO:
         i = sys.argv.index("--language") + 1
         sys.argv[i] = COHERE.get(sys.argv[i].lower(), sys.argv[i].lower())
-    from mlx_audio.stt.models.base import STTOutput
-    try:
-        from mlx_audio.stt.models.cohere_asr_v2 import cohere_asr_v2 as CO
-    except ModuleNotFoundError as e:
-        sys.exit(f"vidscribe: {e}; this mlx-audio predates Cohere Transcribe 2, so rerun install.sh (needs 0.6.10 or later)")
-    from mlx_audio.stt.models.cohere_asr_v2.alignment import WordAligner, _is_chinese_or_japanese_script as cjk_text
 
     def cues(text, words, a, b):
         # One cue per sentence (or clause after 5 s), cut at 8 s or a 1 s pause. The aligner's words drop punctuation and, in Chinese,
@@ -364,6 +290,109 @@ if "cohere-transcribe-2" in sys.argv[sys.argv.index("--model") + 1].lower():
             mx.clear_cache()
         sep = "" if language in ("ja", "zh") or cjk_text("".join(texts)) else " "
         return STTOutput(text=sep.join(texts), segments=segs, language=language, generation_tokens=gen)
+
+if os.environ["VIDSCRIBE_BACKEND"] == "linux":
+    from vidscribe_linux import transcribe
+    options = dict(zip(sys.argv[1::2], sys.argv[2::2]))
+    transcribe(options, cues if is_cohere else None, diagnostics)
+    sys.exit()
+
+import mlx.core as mx
+from mlx_audio.stt.generate import main
+# Qwen3-ASR's prompt wants full names: "language zh" is an unknown tag
+NAMES = dict(zh="Chinese", en="English", yue="Cantonese", ar="Arabic", de="German", fr="French", es="Spanish",
+             pt="Portuguese", id="Indonesian", it="Italian", ko="Korean", ru="Russian", th="Thai", vi="Vietnamese",
+             ja="Japanese", tr="Turkish", hi="Hindi", ms="Malay", nl="Dutch", sv="Swedish", da="Danish", fi="Finnish",
+             pl="Polish", cs="Czech", fil="Filipino", tl="Filipino", fa="Persian", el="Greek", ro="Romanian",
+             hu="Hungarian", mk="Macedonian")
+try:
+    from mlx_audio.stt.models.qwen3_asr.qwen3_asr import Qwen3ASRModel as M
+    piece = M._generate_single_chunk
+    seen = [0]  # samples in earlier pieces, for warning times
+    def run(self, audio, start, max_tokens, kw):
+        sr = self.sample_rate
+        cap = min(max_tokens, 32 + int(25 * len(audio) / sr))
+        if cap <= 0:
+            return "", 0, 0
+        text, p, g = piece(self, audio, max_tokens=cap, **kw)
+        if g < cap:
+            return text, p, g
+        if len(audio) < 8 * sr:
+            span = "-".join(time.strftime("%H:%M:%S", time.gmtime(t / sr)) for t in (start, start + len(audio)))
+            print(f"warning: transcript cut off in {span} (likely a repetition loop)", file=diagnostics)
+            return text, p, g
+        lo, hi, w = len(audio) // 4, 3 * len(audio) // 4, sr // 10  # quietest 100 ms in the middle half
+        cut = lo + int(np.argmin(np.convolve(np.square(audio[lo:hi], dtype=np.float32), np.ones(w), "valid"))) + w // 2
+        t1, p1, g1 = run(self, audio[:cut], start, max_tokens, kw)
+        t2, p2, g2 = run(self, audio[cut:], start + cut, max_tokens - g1, kw)
+        t2 = self.extract_language(t2)[1] if t2.startswith("language ") else t2  # one language tag per piece
+        return " ".join(t for t in (t1.strip(), t2.strip()) if t), p1 + p2, g1 + g2
+    def capped(self, audio, *, max_tokens, language=None, **kw):
+        start = seen[0]; seen[0] += len(audio)
+        # mlx-audio locks later pieces to the first one's language, so music after English speech
+        # looped as "oh, oh, ..."; detect per piece instead (upstream strips only the first piece's tag)
+        lang = None if AUTO else NAMES.get(language.lower(), language)
+        text, p, g = run(self, audio, start, max_tokens, dict(kw, language=lang))
+        if AUTO and language is not None and text.startswith("language "):
+            text = self.extract_language(text)[1]
+        return text, p, g
+    M._generate_single_chunk = capped
+    from mlx_audio.lm.models.cache import KVCache
+    # mlx-audio's batched loop has no per-piece cap, so one looping piece would stall its batch until the
+    # file budget ran out, and 0.5.x keeps later pieces' language tags. Here each piece gets the cap above;
+    # one that hits it is redone alone and unpadded by run(), since silence padding can cause the loop.
+    def batched(self, chunks, *, max_tokens, sampler, logits_processors, language, system_prompt, batch_size, verbose):
+        sr, eos = self.sample_rate, self._eos_token_ids()
+        lang = None if AUTO else NAMES.get(language.lower(), language)
+        texts, gens, prompts = [], [], []
+        for b0 in range(0, len(chunks), batch_size):
+            group = chunks[b0:b0 + batch_size]
+            pad_to = max(len(a) for a, _ in group)
+            caps = [32 + int(25 * len(a) / sr) for a, _ in group]
+            embeds = []
+            for a, _ in group:
+                feats, fmask, n = self._preprocess_audio(np.pad(a, (0, pad_to - len(a))))
+                ids = self._build_prompt(n, lang, system_prompt)
+                embeds.append(self._build_inputs_embeds(ids, self.get_audio_features(feats, fmask))[0])
+            x = mx.stack(embeds)
+            cache = [KVCache() for _ in range(self.config.text_config.num_hidden_layers)]
+            hidden = self.model(inputs_embeds=x, cache=cache)[:, -1:, :]
+            head = self.lm_head if self.lm_head is not None else self.model.embed_tokens.as_linear
+            y = sampler(head(hidden)[:, -1, :]); mx.async_eval(y)
+            out, done = [[] for _ in group], [False] * len(group)
+            while not all(done):
+                nxt = sampler(self._forward_with_embeds(self.model.embed_tokens(y[:, None]), cache)[:, -1, :])
+                mx.async_eval(nxt)  # the GPU runs the next step while Python reads this one
+                for i, t in enumerate(y.tolist()):
+                    if done[i]:
+                        continue
+                    if t in eos:
+                        done[i] = True
+                    else:
+                        out[i].append(t); done[i] = len(out[i]) >= caps[i]
+                y = nxt
+            width = x.shape[1]
+            del x, embeds, cache, hidden  # free the batch before any retry
+            for i, (a, off) in enumerate(group):
+                text, p, g = self._tokenizer.decode(out[i], skip_special_tokens=True), width, len(out[i])
+                if g >= caps[i]:
+                    text, p, g = run(self, a, int(off * sr), max_tokens, dict(
+                        sampler=sampler, logits_processors=logits_processors, language=lang, system_prompt=system_prompt))
+                if AUTO and b0 + i and text.startswith("language "):
+                    text = self.extract_language(text)[1]  # upstream reads the first piece's tag
+                texts.append(text); gens.append(g); prompts.append(p)
+            mx.clear_cache()
+        return texts, gens, prompts, [True] * len(chunks)
+    M._generate_chunks_batched = batched
+except (ImportError, AttributeError):
+    print("warning: per-piece token cap off. Rerun ./install.sh", file=diagnostics)
+if is_cohere:
+    from mlx_audio.stt.models.base import STTOutput
+    try:
+        from mlx_audio.stt.models.cohere_asr_v2 import cohere_asr_v2 as CO
+    except ModuleNotFoundError as e:
+        sys.exit(f"vidscribe: {e}; this mlx-audio predates Cohere Transcribe 2, so rerun install.sh (needs 0.6.10 or later)")
+    from mlx_audio.stt.models.cohere_asr_v2.alignment import WordAligner, _is_chinese_or_japanese_script as cjk_text
     CO.Model.generate = cohere_generate
 # --- end Cohere Transcribe 2 ---
 # --- language normalisation (#22) ---
@@ -389,7 +418,11 @@ sys.argv[0] = "mlx_audio.stt.generate"
 main()
 PY
   then
-    if grep -q '^vidscribe: Whisper does not know language' "$TMP/model"; then
+    if grep -q '^vidscribe: unknown Linux model' "$TMP/model"; then
+      invalid "unknown Linux model. Use -m $DEFAULT or -m turbo"
+    elif grep -q '^vidscribe: English-only' "$TMP/model"; then
+      invalid "English-only model. Use -m turbo for other languages"
+    elif grep -q '^vidscribe: Whisper does not know language' "$TMP/model"; then
       invalid "unknown Whisper language. Use -l auto or a language such as -l uk"
     elif grep -Eqi 'ModuleNotFoundError|ImportError|rerun install.sh' "$TMP/model"; then
       fail 'transcription installation incomplete. Rerun ./install.sh'
@@ -409,8 +442,8 @@ if (( TIMED && KEEP_VIDEO )); then
   VIEW_DURATION=$(ffprobe -v quiet -show_entries format=duration -of csv=p=0 "$IN" || true)
 fi
 if [[ $RUNFMT != txt ]] || (( PREVIEW )); then
-  need "$MLXPY"
-  "$MLXPY" - "$OUT.$RUNFMT" "$OUT.$FMT" "$KEEP_VIDEO" "$TIMED" "$PREVIEW" "$VIEW_DURATION" "$AUDIO" \
+  need "$PYTHON"
+  "$PYTHON" - "$OUT.$RUNFMT" "$OUT.$FMT" "$KEEP_VIDEO" "$TIMED" "$PREVIEW" "$VIEW_DURATION" "$AUDIO" \
     3>&2 >"$TMP/view" 2>/dev/null <<'PY' || fail "cannot read or write transcript. Check free space and -o directory"
 import json, os, re, sys
 from pathlib import Path
@@ -467,7 +500,7 @@ fi
 # truncation check: model has silently stopped early on long media before
 # (Qwen3-ASR only: Cohere's cues end where speech ends, so trailing applause would trip it, and each of its
 # pieces has its own token cap, which warns above)
-if [[ -n "$AUDIO" && $RUNFMT == srt && -f "$OUT.srt" ]] && (( ! IS_COHERE )); then
+if [[ $BACKEND == mlx && -n "$AUDIO" && $RUNFMT == srt && -f "$OUT.srt" ]] && (( ! IS_COHERE )); then
   LAST="$(awk '/-->/ {split($0,a,"-->"); split(a[2],t,/[:,]/); last=t[1]*3600+t[2]*60+t[3]+t[4]/1000} END {print last+0}' "$OUT.srt")"
   awk -v l="${LAST:-0}" -v d="$DUR" 'BEGIN{ if (d-l > 30) printf "WARNING: last cue %.0fs < duration %.0fs; transcript ends early\n", l, d }' >&2
 fi
