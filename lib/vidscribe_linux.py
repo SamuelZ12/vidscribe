@@ -136,8 +136,10 @@ def whisper(audio, model, language, context, diagnostics):
     if model not in available_models():
         sys.exit('vidscribe: unknown Linux model')
     language = whisper_language(language)
-    if model.endswith('.en') and language not in (None, 'en'):
-        sys.exit('vidscribe: English-only model')
+    if model.endswith('.en') or model.startswith('distil-'):
+        if language not in (None, 'en'):
+            sys.exit('vidscribe: English-only model')
+        language = 'en'
     path = download_model(model)
     samples = np.frombuffer(audio.readframes(audio.getnframes()), '<i2').astype(np.float32)
     samples /= 32768
