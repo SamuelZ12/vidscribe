@@ -30,12 +30,22 @@ jobs:
         run: bash tests/cli.sh
 
   linux:
-    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    concurrency:
+      group: linux-${{ matrix.os }}-${{ github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - uses: actions/cache@v5
+        with:
+          path: ~/.local/share/vidscribe/0f160e8363f4febc59b4d8524a12239995f25b5f
+          key: nano-${{ hashFiles('lib/install_linux.py') }}
       - name: Install Nano and FFmpeg
         run: |
           sudo apt-get update
@@ -48,3 +58,13 @@ jobs:
           tests/language-names.sh
           tests/output.sh
           tests/silent-video.sh
+      - name: Check model routing without downloading Whisper
+        run: |
+          export WHISPER_CALLS="$RUNNER_TEMP/whisper-calls"
+          PYTHONPATH="$PWD/.github/fixtures" tests/model-choice.sh
+          diff -u - "$WHISPER_CALLS" <<'EXPECTED'
+          turbo th None False
+          turbo hi None False
+          turbo None Letta, Qwen True
+          turbo None Letta True
+          EXPECTED

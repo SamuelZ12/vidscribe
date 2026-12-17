@@ -31,6 +31,10 @@ if not model.exists():
         shutil.copyfile(source / 'word_timestamps.py', dest / 'word_timestamps.py')
         dest.rename(model)
 
+helper = model / 'word_timestamps.py'
+if not helper.is_file() or hashlib.sha256(helper.read_bytes()).hexdigest() != SCRIPTS[helper.name]:
+    sys.exit(f'error: damaged model. Move {model} aside and rerun ./install.sh')
+
 for name, target in [('vidscribe_linux.py', Path(__file__).with_name('vidscribe_linux.py')),
                      ('vidscribe_nano', model)]:
     link = site / name

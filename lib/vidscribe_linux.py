@@ -1,4 +1,5 @@
 """Linux speech backends. Both yield cues with start and end in seconds."""
+from html import escape
 import json
 from pathlib import Path
 import sys
@@ -12,7 +13,7 @@ def pieces(audio):
         start = audio.tell()
         samples = np.frombuffer(audio.readframes(35 * 16000), '<i2').astype(np.float32) / 32768
         if audio.tell() < audio.getnframes():
-            energy = (samples[30 * 16000:-1600] ** 2).reshape(-1, 1600).sum(1)
+            energy = (samples[30 * 16000:] ** 2).reshape(-1, 1600).sum(1)
             end = 30 * 16000 + 1600 * int(energy.argmin())
             samples = samples[:end]
             audio.setpos(start + end)
@@ -103,7 +104,8 @@ def whisper_language(language):
     if not language:
         return None
     name = language.lower()
-    code = {'mandarin': 'zh', 'cantonese': 'yue', 'filipino': 'tl', 'javanese': 'jw', 'hawaiian': 'haw'}.get(name, name)
+    code = {'mandarin': 'zh', 'cantonese': 'yue', 'filipino': 'tl', 'fil': 'tl',
+            'javanese': 'jw', 'jv': 'jw', 'hawaiian': 'haw'}.get(name, name)
     if code not in _LANGUAGE_CODES:
         try:
             code = pycountry.languages.lookup(code).alpha_2
@@ -114,21 +116,47 @@ def whisper_language(language):
     return code
 
 
-def whisper(audio, model, language, context):
-    from faster_whisper import BatchedInferencePipeline, WhisperModel, available_models
+def cuda_ready():
+    import ctypes
     import ctranslate2
+
+    try:
+        if not ctranslate2.get_cuda_device_count() or 'float16' not in ctranslate2.get_supported_compute_types('cuda'):
+            return False
+        ctypes.CDLL('libcublas.so.12')
+        ctypes.CDLL('libcudnn.so.9')
+    except (OSError, RuntimeError):
+        return False
+    return True
+
+
+def whisper(audio, model, language, context, diagnostics):
+    from faster_whisper import BatchedInferencePipeline, WhisperModel, available_models, download_model
 
     if model not in available_models():
         sys.exit('vidscribe: unknown Linux model')
     language = whisper_language(language)
-    cuda = ctranslate2.get_cuda_device_count() > 0
-    engine = WhisperModel(model, device='cuda' if cuda else 'cpu', compute_type='float16' if cuda else 'int8', cpu_threads=4)
-    samples = np.frombuffer(audio.readframes(audio.getnframes()), '<i2').astype(np.float32) / 32768
-    segments, _ = BatchedInferencePipeline(model=engine).transcribe(
-        samples, language=language, hotwords=context, beam_size=1, batch_size=4)
-    for segment in segments:
-        if segment.text.strip():
-            yield dict(start=segment.start, end=segment.end, text=segment.text.strip())
+    if model.endswith('.en') and language not in (None, 'en'):
+        sys.exit('vidscribe: English-only model')
+    path = download_model(model)
+    samples = np.frombuffer(audio.readframes(audio.getnframes()), '<i2').astype(np.float32)
+    samples /= 32768
+
+    def run(device, compute_type):
+        engine = WhisperModel(path, device=device, compute_type=compute_type, cpu_threads=4)
+        if not engine.model.is_multilingual and language not in (None, 'en'):
+            sys.exit('vidscribe: English-only model')
+        segments, _ = BatchedInferencePipeline(model=engine).transcribe(
+            samples, language=language, hotwords=context, beam_size=1, batch_size=4,
+            multilingual=language is None and engine.model.is_multilingual)
+        return [dict(start=s.start, end=s.end, text=s.text.strip()) for s in segments if s.text.strip()]
+
+    if cuda_ready():
+        try:
+            return run('cuda', 'float16')
+        except (RuntimeError, OSError):
+            print('warning: CUDA inference failed. Retrying on CPU', file=diagnostics)
+    return run('cpu', 'int8')
 
 
 def timestamp(seconds):
@@ -141,11 +169,9 @@ def transcribe(options, cues, diagnostics):
     model = options['--model']
     with wave.open(options['--audio']) as audio:
         if cues:
-            if model != 'whisperian/cohere-transcribe-2.0-nano-onnx':
-                sys.exit('vidscribe: unknown Linux model')
             segments = list(nano(audio, language, cues, diagnostics))
         else:
-            segments = list(whisper(audio, model, language, options.get('--context')))
+            segments = whisper(audio, model, language, options.get('--context'), diagnostics)
     fmt = options['--format']
     with open(options['--output-path'] + '.' + fmt, 'w', encoding='utf-8') as out:
         if fmt in ('txt', 'json'):
@@ -164,4 +190,5 @@ def transcribe(options, cues, diagnostics):
             if fmt == 'srt':
                 print(i, file=out)
                 times = times.replace('.', ',')
-            print(times, segment['text'], '', sep='\n', file=out)
+            text = segment['text']
+            print(times, escape(text, quote=False) if fmt == 'vtt' else text, '', sep='\n', file=out)

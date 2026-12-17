@@ -16,9 +16,9 @@ if [[ $# == 1 && $1 =~ ^(-v|-V|--version)$ ]]; then
   exit 0
 fi
 
-if [[ $OSTYPE == linux* ]] && ! command -v mlx_audio.stt.generate >/dev/null; then
+VENV="$HOME/.local/share/vidscribe"
+if [[ $OSTYPE == linux* ]] && { [[ -x $VENV/bin/python ]] || ! command -v mlx_audio.stt.generate >/dev/null; }; then
   BACKEND=linux
-  VENV="$HOME/.local/share/vidscribe"
   export PATH="$HOME/.local/bin:$VENV/bin:$PATH" OPENBLAS_NUM_THREADS=1 PYTHONSAFEPATH=1
   STT="$VENV/bin/python"
   PLATFORM=Linux
@@ -101,7 +101,9 @@ for d in transcripts videos frames; do
 done
 # Cohere Transcribe 2 knows 14 languages and takes no hotwords.
 IS_COHERE=0
-[[ "$(tr '[:upper:]' '[:lower:]' <<< "$MODEL")" == *cohere-transcribe-2* ]] && IS_COHERE=1
+if [[ $MODEL == "$DEFAULT" || ( $BACKEND == mlx && "$(tr '[:upper:]' '[:lower:]' <<< "$MODEL")" == *cohere-transcribe-2* ) ]]; then
+  IS_COHERE=1
+fi
 [[ ${#LANG_ARG[@]} -gt 0 && "$(tr '[:upper:]' '[:lower:]' <<< "${LANG_ARG[1]}")" == auto ]] && LANG_ARG=()
 if (( IS_COHERE )); then
   WHY=""
@@ -184,7 +186,7 @@ else
   # Pieces decoded 32 at a time: 2.6x faster on a 64-min talk, 6.1 GB peak GPU memory; 8 fits Macs under 16 GB.
   BATCH=8
   if [[ $BACKEND == mlx ]] && (( $(sysctl -n hw.memsize 2>/dev/null || echo 0) >= 16 * 1024 ** 3 )); then BATCH=32; fi
-  if ! VIDSCRIBE_BACKEND=$BACKEND "$PYTHON" - --model "$MODEL" --audio "$WAV" --output-path "$TMP/result" --format "$RUNFMT" --max-tokens "$MAXTOK" --max-parallel-segments "$BATCH" \
+  if ! VIDSCRIBE_BACKEND=$BACKEND IS_COHERE=$IS_COHERE "$PYTHON" - --model "$MODEL" --audio "$WAV" --output-path "$TMP/result" --format "$RUNFMT" --max-tokens "$MAXTOK" --max-parallel-segments "$BATCH" \
     ${LANG_ARG[@]+"${LANG_ARG[@]}"} ${CTX_ARG[@]+"${CTX_ARG[@]}"} 3>&2 >"$TMP/model" 2>&1 <<'PY'
 import sys, time, json, os
 diagnostics = os.fdopen(3, "w", buffering=1)
@@ -193,7 +195,7 @@ AUTO = "--language" not in sys.argv  # no -l: detect the language of every piece
 # --- Cohere Transcribe 2 ---
 COHERE = dict(english="en", chinese="zh", mandarin="zh", japanese="ja", korean="ko", vietnamese="vi", arabic="ar",
               german="de", french="fr", italian="it", spanish="es", portuguese="pt", dutch="nl", polish="pl", greek="el")
-is_cohere = "cohere-transcribe-2" in sys.argv[sys.argv.index("--model") + 1].lower()
+is_cohere = os.environ["IS_COHERE"] == "1"
 if is_cohere:
     if not AUTO:
         i = sys.argv.index("--language") + 1
@@ -418,6 +420,8 @@ PY
   then
     if grep -q '^vidscribe: unknown Linux model' "$TMP/model"; then
       invalid "unknown Linux model. Use -m $DEFAULT or -m turbo"
+    elif grep -q '^vidscribe: English-only' "$TMP/model"; then
+      invalid "English-only model. Use -m turbo for other languages"
     elif grep -q '^vidscribe: Whisper does not know language' "$TMP/model"; then
       invalid "unknown Whisper language. Use -l auto or a language such as -l uk"
     elif grep -Eqi 'ModuleNotFoundError|ImportError|rerun install.sh' "$TMP/model"; then
@@ -496,7 +500,7 @@ fi
 # truncation check: model has silently stopped early on long media before
 # (Qwen3-ASR only: Cohere's cues end where speech ends, so trailing applause would trip it, and each of its
 # pieces has its own token cap, which warns above)
-if [[ -n "$AUDIO" && $RUNFMT == srt && -f "$OUT.srt" ]] && (( ! IS_COHERE )); then
+if [[ $BACKEND == mlx && -n "$AUDIO" && $RUNFMT == srt && -f "$OUT.srt" ]] && (( ! IS_COHERE )); then
   LAST="$(awk '/-->/ {split($0,a,"-->"); split(a[2],t,/[:,]/); last=t[1]*3600+t[2]*60+t[3]+t[4]/1000} END {print last+0}' "$OUT.srt")"
   awk -v l="${LAST:-0}" -v d="$DUR" 'BEGIN{ if (d-l > 30) printf "WARNING: last cue %.0fs < duration %.0fs; transcript ends early\n", l, d }' >&2
 fi

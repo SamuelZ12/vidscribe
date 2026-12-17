@@ -11,6 +11,10 @@ else
 fi
 PYTHONOPTIMIZE= "$python" - "$cli" <<'PY'
 import sys
+from pathlib import Path
+if sys.platform == "linux":
+    sys.path.insert(0, str(Path(sys.argv[1]).resolve().parents[1] / "lib"))
+    from vidscribe_linux import whisper_language
 src = open(sys.argv[1], encoding="utf-8").read()
 code = src[src.index("# --- language normalisation"):src.index("# --- end language normalisation")]
 W, Q = "mlx-community/whisper-large-v3-turbo-asr-fp16", "mlx-community/Qwen3-ASR-1.7B-8bit"
@@ -19,7 +23,6 @@ def check(model, lang, want):
     sys.argv = ["x", "--model", model] + (["--language", lang] if lang else [])
     try:
         if sys.platform == "linux":
-            from vidscribe_linux import whisper_language
             got = whisper_language(lang)
         else:
             exec(code, {"sys": sys, "AUTO": lang is None})
@@ -39,6 +42,8 @@ check(W, "zz", "error")
 check(W, "Klingon", "error")
 if sys.platform == "linux":
     check(W, None, None)
+    check(W, "fil", "tl")
+    check(W, "jv", "jw")
 else:
     check(W, None, 3)  # argv untouched
     check(Q, "English", "English")
