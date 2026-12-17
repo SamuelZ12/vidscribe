@@ -2,12 +2,18 @@
 set -euo pipefail
 cli="$(cd "$(dirname "$0")/.." && pwd)/bin/vidscribe"
 export PATH="$HOME/.local/bin:$PATH"
-command -v mlx_audio.stt.generate >/dev/null || { echo 'skip: mlx-audio not installed'; exit 0; }
+if [[ $OSTYPE != linux* ]]; then
+  command -v mlx_audio.stt.generate >/dev/null || { echo 'skip: mlx-audio not installed'; exit 0; }
+fi
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export VIDSCRIBE_OUTDIR="$tmp/text"
 unset VIDSCRIBE_MODEL
-say -o "$tmp/hi.aiff" 'Hello there, this is a test of the microphone.'
+if [[ $OSTYPE == linux* ]]; then
+  ffmpeg -nostdin -loglevel error -f lavfi -i 'flite=text=Hello there this is a test of the microphone.' "$tmp/hi.aiff"
+else
+  say -o "$tmp/hi.aiff" 'Hello there, this is a test of the microphone.'
+fi
 ffmpeg -nostdin -loglevel error -f lavfi -i color=size=64x64 -i "$tmp/hi.aiff" -shortest "$tmp/talk.mp4"
 "$cli" "$tmp/talk.mp4" >"$tmp/out" 2>"$tmp/err"
 cmp "$tmp/out" "$tmp/text/talk.txt"

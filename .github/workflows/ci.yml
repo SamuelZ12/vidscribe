@@ -28,3 +28,23 @@ jobs:
         run: bash tests/cues.sh
       - name: Test CLI contracts
         run: bash tests/cli.sh
+
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install Nano and FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg python3-venv
+          ./install.sh
+      - name: Test CLI fixtures, language names and speech output
+        run: |
+          tests/cli.sh
+          tests/cues.sh
+          tests/language-names.sh
+          tests/output.sh
+          tests/silent-video.sh
