@@ -44,6 +44,11 @@ if sys.platform == "linux":
     check(W, None, None)
     check(W, "fil", "tl")
     check(W, "jv", "jw")
+    # names from Whisper's own table that pycountry lacks or gives another code
+    for name, code in dict(Greek="el", Malay="ms", Nepali="ne", Swahili="sw", Punjabi="pa", Occitan="oc", Pashto="ps",
+                           Nynorsk="nn", Myanmar="my", Valencian="ca", Flemish="nl", Letzeburgesch="lb", Moldavian="ro",
+                           Moldovan="ro", Sinhalese="si", Castilian="es", **{"Haitian Creole": "ht"}).items():
+        check(W, name, code)
 else:
     check(W, None, 3)  # argv untouched
     check(Q, "English", "English")

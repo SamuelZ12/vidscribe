@@ -155,7 +155,12 @@ def whisper_language(language):
         return None
     name = language.lower()
     code = {'mandarin': 'zh', 'cantonese': 'yue', 'filipino': 'tl', 'fil': 'tl',
-            'javanese': 'jw', 'jv': 'jw', 'hawaiian': 'haw'}.get(name, name)
+            'javanese': 'jw', 'jv': 'jw', 'hawaiian': 'haw',
+            # names Whisper uses that pycountry lacks or gives another code
+            'castilian': 'es', 'flemish': 'nl', 'greek': 'el', 'haitian creole': 'ht', 'letzeburgesch': 'lb',
+            'malay': 'ms', 'moldavian': 'ro', 'moldovan': 'ro', 'myanmar': 'my', 'nepali': 'ne', 'nynorsk': 'nn',
+            'occitan': 'oc', 'pashto': 'ps', 'punjabi': 'pa', 'sinhalese': 'si', 'swahili': 'sw',
+            'valencian': 'ca'}.get(name, name)
     if code not in _LANGUAGE_CODES:
         try:
             code = pycountry.languages.lookup(code).alpha_2

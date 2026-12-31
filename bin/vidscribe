@@ -35,6 +35,7 @@ else
   DEFAULT=mlx-community/cohere-transcribe-2.0-8bit
   FALLBACK=mlx-community/Qwen3-ASR-1.7B-8bit
   HOTWORDS=Qwen3-ASR
+  WHISPER=mlx-community/whisper-large-v3-turbo-asr-fp16
 fi
 MODEL="${VIDSCRIBE_MODEL:-$DEFAULT}"
 OUTDIR="${VIDSCRIBE_OUTDIR:-/tmp/vidscribe/transcripts}"
@@ -50,7 +51,7 @@ if (( ! $# )); then
   echo 'help: vidscribe <file-or-URL> --timed'
   exit 0
 fi
-SRC=; FMT=; LANG_ARG=(); CTX_ARG=(); AFLAG=0; TIMED=0; PREVIEW=0
+ARGS=("$@"); SRC=; FMT=; LANG_ARG=(); CTX_ARG=(); AFLAG=0; TIMED=0; PREVIEW=0
 while (( $# )); do
   case "$1" in
     -h|--help) cat <<HELP
@@ -108,21 +109,28 @@ IS_COHERE=0
 if [[ $MODEL == "$DEFAULT" || ( $BACKEND == linux && ( $MODEL == "$NANO" || $MODEL == "$FULL" ) ) || ( $BACKEND == mlx && "$(tr '[:upper:]' '[:lower:]' <<< "$MODEL")" == *cohere-transcribe-2* ) ]]; then
   IS_COHERE=1
 fi
-[[ ${#LANG_ARG[@]} -gt 0 && "$(tr '[:upper:]' '[:lower:]' <<< "${LANG_ARG[1]}")" == auto ]] && LANG_ARG=()
+LANGUAGE=$(tr '[:upper:]' '[:lower:]' <<< "${LANG_ARG[1]:-}")
+[[ $LANGUAGE == auto ]] && LANG_ARG=()
+WHY=""
 if (( IS_COHERE )); then
-  WHY=""
   (( ${#CTX_ARG[@]} )) && WHY="-c"
   if (( ${#LANG_ARG[@]} )); then
-    case "$(tr '[:upper:]' '[:lower:]' <<< "${LANG_ARG[1]}")" in
+    case $LANGUAGE in
       en|english|zh|chinese|mandarin|ja|japanese|ko|korean|vi|vietnamese|ar|arabic|de|german|fr|french|it|italian|es|spanish|pt|portuguese|nl|dutch|pl|polish|el|greek) ;;
       *) WHY="-l ${LANG_ARG[1]}";;
     esac
   fi
-  if [[ -n "$WHY" ]]; then
-    MODEL="$FALLBACK"; IS_COHERE=0
-    echo "vidscribe: $WHY needs $HOTWORDS; using $MODEL" >&2
-  fi
+  if [[ -n "$WHY" ]]; then MODEL="$FALLBACK"; IS_COHERE=0; fi
 fi
+# Qwen3-ASR writes a language it does not know in another one's script (Tamil in Hindi letters), so refuse it.
+if [[ $BACKEND == mlx && ${#LANG_ARG[@]} -gt 0 && $(tr '[:upper:]' '[:lower:]' <<< "$MODEL") == *qwen3-asr* ]]; then
+  case ${LANGUAGE%%[-_]*} in  # zh-CN counts as zh
+    en|english|zh|chinese|mandarin|ja|japanese|ko|korean|vi|vietnamese|ar|arabic|de|german|fr|french|it|italian|es|spanish|pt|portuguese|nl|dutch|pl|polish|el|greek) ;;
+    yue|cantonese|id|indonesian|ru|russian|th|thai|tr|turkish|hi|hindi|ms|malay|sv|swedish|da|danish|fi|finnish|cs|czech|fil|tl|filipino|fa|persian|ro|romanian|hu|hungarian|mk|macedonian) ;;
+    *) invalid "neither Cohere nor Qwen3-ASR knows -l ${LANG_ARG[1]}. Use Whisper${CTX_ARG[0]:+ (it ignores -c)}: vidscribe$(printf ' %q' "${ARGS[@]}") -m $WHISPER";;
+  esac
+fi
+[[ -n $WHY ]] && echo "vidscribe: $WHY needs $HOTWORDS; using $MODEL" >&2
 # keep the video for txt and srt runs, unless -a (vtt/json give a transcript only)
 WANT_VIDEO=0
 (( ! AFLAG )) && [[ "$FMT" == "txt" || "$FMT" == "srt" ]] && WANT_VIDEO=1

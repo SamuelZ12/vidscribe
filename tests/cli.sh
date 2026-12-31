@@ -106,6 +106,21 @@ cmp "$tmp/out" "$VIDSCRIBE_OUTDIR/tone.txt"
 run 0 "$tmp/tone.wav" --preview
 grep -q '^truncated: 1200 of 1201 characters' "$tmp/out"
 
+# a language neither Mac default knows stops with the command that works
+export VIDSCRIBE_OUTDIR="$tmp/languages"
+whisper='-m mlx-community/whisper-large-v3-turbo-asr-fp16'
+for lang in ta Bengali Klingon; do
+  run 2 "$tmp/tone.wav" -l "$lang" --timed
+  [[ $(tail -1 "$tmp/err") == "error: neither Cohere nor Qwen3-ASR knows -l $lang. Use Whisper: vidscribe $tmp/tone.wav -l $lang --timed $whisper" ]]
+done
+run 2 "$tmp/tone.wav" -l te -m mlx-community/Qwen3-ASR-1.7B-8bit
+run 2 "$tmp/tone.wav" -l te -c 'Letta'
+grep -q 'it ignores -c' "$tmp/err"
+[[ ! -d $VIDSCRIBE_OUTDIR ]]
+for lang in th Hindi zh-CN pt_BR Mandarin auto; do run 0 "$tmp/tone.wav" -l "$lang" -c 'Letta'; done
+run 0 "$tmp/tone.wav" -l ta $whisper
+export VIDSCRIBE_OUTDIR="$tmp/transcripts"
+
 export REAL_FFMPEG
 REAL_FFMPEG=$(command -v ffmpeg)
 cat > "$HOME/.local/bin/ffmpeg" <<'SH'
