@@ -8,7 +8,7 @@ Why the shipped defaults are what they are. An ADR is written when a default cha
 | [0005](0005-no-ocr.md) | No OCR timeline; contact sheets for unnamed moments (sheets removed by 0009) |
 | [0006](0006-detect-language-per-piece.md) | Detect the language of every piece by default |
 | [0009](0009-drop-picture-commands.md) | Drop sheets, `-v`, `--at` and `--scan`; print the video path for `ffmpeg` |
-| [0010](0010-cohere-transcribe-2-default.md) | Cohere Transcribe 2 as the default model; Qwen3-ASR for `-c` and other languages |
+| [0010](0010-cohere-transcribe-2-default.md) | Cohere Transcribe 2 as the default model; Qwen3-ASR for `-c` and other languages, Whisper for the rest |
 | [0011](0011-linux-speech.md) | Linux: Cohere Transcribe 2 Nano on CPU, Whisper Turbo for other languages and hotwords |
 | [0012](0012-nvidia-cohere.md) | NVIDIA: full Cohere Transcribe 2, installed with `./install.sh --nvidia` |
 
