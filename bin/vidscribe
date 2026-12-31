@@ -22,7 +22,10 @@ if [[ $OSTYPE == linux* ]] && { [[ -x $VENV/bin/python ]] || ! command -v mlx_au
   export PATH="$HOME/.local/bin:$VENV/bin:$PATH" OPENBLAS_NUM_THREADS=1 PYTHONSAFEPATH=1
   STT="$VENV/bin/python"
   PLATFORM=Linux
-  DEFAULT=whisperian/cohere-transcribe-2.0-nano-onnx
+  NANO=whisperian/cohere-transcribe-2.0-nano-onnx
+  FULL=CohereLabs/cohere-transcribe-2.0  # needs an NVIDIA GPU
+  DEFAULT=$NANO
+  [[ -e $VENV/cohere ]] && DEFAULT=$FULL  # ./install.sh --nvidia
   FALLBACK=turbo
   HOTWORDS=Whisper
 else
@@ -101,7 +104,7 @@ for d in transcripts videos frames; do
 done
 # Cohere Transcribe 2 knows 14 languages and takes no hotwords.
 IS_COHERE=0
-if [[ $MODEL == "$DEFAULT" || ( $BACKEND == mlx && "$(tr '[:upper:]' '[:lower:]' <<< "$MODEL")" == *cohere-transcribe-2* ) ]]; then
+if [[ $MODEL == "$DEFAULT" || ( $BACKEND == linux && ( $MODEL == "$NANO" || $MODEL == "$FULL" ) ) || ( $BACKEND == mlx && "$(tr '[:upper:]' '[:lower:]' <<< "$MODEL")" == *cohere-transcribe-2* ) ]]; then
   IS_COHERE=1
 fi
 [[ ${#LANG_ARG[@]} -gt 0 && "$(tr '[:upper:]' '[:lower:]' <<< "${LANG_ARG[1]}")" == auto ]] && LANG_ARG=()
@@ -418,8 +421,10 @@ sys.argv[0] = "mlx_audio.stt.generate"
 main()
 PY
   then
-    if grep -q '^vidscribe: unknown Linux model' "$TMP/model"; then
-      invalid "unknown Linux model. Use -m $DEFAULT or -m turbo"
+    if grep -q '^vidscribe: full Cohere not installed' "$TMP/model"; then
+      fail "$FULL needs an NVIDIA GPU and ./install.sh --nvidia"
+    elif grep -q '^vidscribe: unknown Linux model' "$TMP/model"; then
+      invalid "unknown Linux model. Use -m $NANO, -m $FULL or -m turbo"
     elif grep -q '^vidscribe: English-only' "$TMP/model"; then
       invalid "English-only model. Use -m turbo for other languages"
     elif grep -q '^vidscribe: Whisper does not know language' "$TMP/model"; then

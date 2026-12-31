@@ -12,7 +12,7 @@ Tables, method, and limits: [docs/benchmark.md](docs/benchmark.md). Every run us
 
 ## Install
 
-- **Linux** (x86_64 or arm64): Python 3.11+ with `venv` and FFmpeg. On Ubuntu 24.04, run `sudo apt install python3-venv ffmpeg` first. The installer downloads Cohere Transcribe 2 Nano and needs about 1 GB installed. No GPU required.
+- **Linux** (x86_64 or arm64): Python 3.11+ with `venv` and FFmpeg. On Ubuntu 24.04, run `sudo apt install python3-venv ffmpeg` first. The installer downloads Cohere Transcribe 2 Nano and needs about 1 GB installed. No GPU required. With an NVIDIA GPU on x86_64, run `./install.sh --nvidia` for the full model (about 10 GB).
 - **Apple Silicon Mac**: [Homebrew](https://brew.sh). MLX downloads Cohere Transcribe 2 (~2.5 GB) on first use.
 
 ```sh
@@ -48,7 +48,7 @@ Plain `txt` prints in full. `-f srt`, `-f vtt` and `-f json` write files without
 
 A 64-minute lecture took about 35 s on an M5 Pro Mac mini and [131 s on Linux with four ARM CPUs](docs/measurements.md#linux-speech-models), download included. Outputs stay in `/tmp/vidscribe/` for 3 days.
 
-Both defaults detect 14 languages, including Mandarin. For another language or to bias names with `-c`, vidscribe switches to Whisper Turbo on Linux or Qwen3-ASR on Mac. To use an NVIDIA GPU on Linux, pass `-m turbo`: the same lecture took [15 s on an H100](docs/measurements.md#nvidia-h100), from a local file. See the [CUDA requirements](docs/usage.md#linux). Full [usage](docs/usage.md).
+The defaults detect 14 languages, including Mandarin. For another language or to bias names with `-c`, vidscribe switches to Whisper Turbo on Linux or Qwen3-ASR on Mac. With the [NVIDIA install](docs/usage.md#linux), the same lecture took [15 s on an H100](docs/measurements.md#nvidia-h100), from a local file. Full [usage](docs/usage.md).
 
 ## Agent skill
 

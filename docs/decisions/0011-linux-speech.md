@@ -1,7 +1,7 @@
 # ADR-0011: Cohere Transcribe 2 Nano on Linux
 
 ## Status
-Proposed
+Accepted. [ADR-0012](0012-nvidia-cohere.md) replaces its NVIDIA advice.
 
 ## Date
 2026-12-17

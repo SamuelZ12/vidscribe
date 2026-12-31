@@ -10,6 +10,7 @@ Why the shipped defaults are what they are. An ADR is written when a default cha
 | [0009](0009-drop-picture-commands.md) | Drop sheets, `-v`, `--at` and `--scan`; print the video path for `ffmpeg` |
 | [0010](0010-cohere-transcribe-2-default.md) | Cohere Transcribe 2 as the default model; Qwen3-ASR for `-c` and other languages |
 | [0011](0011-linux-speech.md) | Linux: Cohere Transcribe 2 Nano on CPU, Whisper Turbo for other languages and hotwords |
+| [0012](0012-nvidia-cohere.md) | NVIDIA: full Cohere Transcribe 2, installed with `./install.sh --nvidia` |
 
 ADRs 0002 to 0004, 0007 and 0008 set defaults for the picture commands that 0009 removed. They are kept in the [`v1` tag](https://github.com/SamuelZ12/vidscribe/tree/v1/docs/decisions).
 
