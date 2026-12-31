@@ -31,9 +31,10 @@ run 0 "$site/outage/stream.m3u8" -a
 heard 12
 echo "ok: $name"
 
-name='a lost piece of a stream fails the run'
-NO_PAUSE=1 run 1 "$site/gone/stream.m3u8" -a
-says 'error: download failed. The site stopped serving part of the media'
+name='a lost piece of a stream is left out with a warning'
+NO_PAUSE=1 run 0 "$site/gone/stream.m3u8" -a
+heard 12  # its time is kept as silence
+says 'warning: the site did not serve every piece of the stream'
 echo "ok: $name"
 
 name='one 403 is retried, a lasting one is not hidden'

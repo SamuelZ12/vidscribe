@@ -175,18 +175,21 @@ if [[ "$SRC" =~ ^https?:// ]]; then
   # --no-playlist: a watch?v=…&list=… link fetches that one video, not the whole playlist.
   # -I 1: only the first item of a playlist, feed or multi-video post. The count is NA if the site gives none; without
   # an index the link is a single item.
-  # Fragments: by default yt-dlp retries without a pause, then leaves the lost one out. Pause up to 75 s in all, then fail.
+  # By default yt-dlp retries a stream piece without a pause and then leaves it out without a word. Pause up to 75 s in all.
+  # If it stays lost, go on without it and warn: a stream can also list a last piece that never existed.
+  PIECES=(--abort-on-unavailable-fragments --retry-sleep fragment:exp=1:10)
   fetch() {
-    yt-dlp -q --no-warnings --no-playlist -I 1 --abort-on-unavailable-fragments --retry-sleep fragment:exp=1:10 \
+    yt-dlp -q --no-warnings --no-playlist -I 1 "${PIECES[@]}" \
       --no-simulate --no-mtime --print after_move:filepath --print 'after_move:%(playlist_count)s %(playlist_index)s' \
       -f "$FORMATS" --merge-output-format mp4 -o "$TMP/%(id)s.%(ext)s" "$SRC" </dev/null 2>"$TMP/download"
   }
   # YouTube now and then answers one 403 and serves the same request a moment later.
   one_403() { grep -q 'HTTP Error 403' "$TMP/download" && ! grep -q 'fragment' "$TMP/download"; }
   IN="$(fetch)" || { one_403 && sleep 2 && IN="$(fetch)"; } || {
-    if grep -q 'fragment .* not found' "$TMP/download"; then
-      fail 'download failed. The site stopped serving part of the media. Try again later or pass a local file'
-    elif grep -Eqi 'login required|sign in|private video|video is private|only available for registered users|cookies for the authentication|HTTP Error 403' "$TMP/download"; then
+    grep -q 'fragment .* not found' "$TMP/download" && PIECES=(--skip-unavailable-fragments --fragment-retries 1) && IN="$(fetch)" &&
+      echo 'warning: the site did not serve every piece of the stream. Parts of the transcript may be missing' >&2
+  } || {
+    if grep -Eqi 'login required|sign in|private video|video is private|only available for registered users|cookies for the authentication|HTTP Error 403' "$TMP/download"; then
       fail 'access denied. Pass a local copy of the media instead'
     fi
     fail 'download failed. Check the URL and connection or pass a local file'
