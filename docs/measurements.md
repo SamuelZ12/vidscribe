@@ -571,8 +571,8 @@ Ukrainian and Hebrew are the first 50 readable clips of each FLEURS dev set (rea
 | Linux, quiet cuts, up to 15 s | 18.8% (181 s) | 45.9% (161 s) | 2.95% (178 s) | |
 | **Linux, quiet cuts, up to 10 s** | **12.4%** (277 s) | **39.5%** (245 s) | 2.74% (298 s) | **10.7%** (316 s) |
 
-- The shipped Linux code, with the halves, scored 12.4%, 40.2% and 2.74%.
-- 10 s pieces take three to four times as long on a CPU, because Whisper pads each to 30 s. We chose them for every language: the voice detector lost almost half the words of the half-quiet English file without a warning. English in heavy noise (0 dB) got worse, 9.8% to 12.2%. No GPU was timed, so the Turbo rows under [NVIDIA H100](#nvidia-h100) describe the old 30 s chunks.
+- The shipped Linux code, with the halves, scored 12.4%, 40.2% and 2.74% (half quiet was not rerun with them).
+- 10 s pieces take three to four times as long on a CPU, because Whisper pads each to 30 s. We chose them for every language: the voice detector lost almost half the words of the half-quiet English file without a warning. English in heavy noise (0 dB) got worse, 9.8% to 12.5%. No GPU was timed, so the Turbo rows under [NVIDIA H100](#nvidia-h100) describe the old 30 s chunks.
 - The FLEURS clips are about 10 s long, which favours 10 s pieces.
 
 Dense speech, against commit `e4fe092`. Voices are synthetic except where noted. Mac rows are Whisper Turbo.
