@@ -55,6 +55,7 @@ while (( $# )); do
   case "$1" in
     -h|--help) cat <<HELP
 $usage
+  <file-or-URL>     A playlist, feed or multi-video post gives its first item.
   -a, --audio-only  Skip video retention. URLs request audio only.
   -f FORMAT         txt (default, stdout), srt, vtt or json. txt and srt keep video by default.
   --timed           Print cue times and text. Selects srt.
@@ -136,22 +137,39 @@ TMP="$(mktemp -d 2>/dev/null)" || fail "cannot create temporary files. Check TMP
 if [[ "$SRC" =~ ^https?:// ]]; then
   need yt-dlp
   if (( WANT_VIDEO )); then
+    VIDEOS=/tmp/vidscribe/videos
+    mkdir -p $VIDEOS 2>/dev/null && [[ -w $VIDEOS ]] || fail "cannot write $VIDEOS. Use -a for the transcript only"
     FORMATS="bv*[height<=720]+ba/b[height<=720]/b/bv[height<=720]/bv/ba"
   else
-    FORMATS="ba/b"
+    FORMATS="ba[format_id!=audio]/b/ba"  # TikTok's "audio" format is the song, not the video's sound
   fi
   # Probe the downloaded streams before asking ffmpeg to extract audio.
   # --no-playlist: a watch?v=…&list=… link fetches that one video, not the whole playlist.
-  IN="$(yt-dlp -q --no-warnings --no-playlist --no-simulate --no-mtime --print after_move:filepath \
-    -f "$FORMATS" --merge-output-format mp4 -o "$TMP/%(id)s.%(ext)s" "$SRC" </dev/null 2>"$TMP/download")" || {
-    if grep -Eqi 'login required|sign in|private video|video is private|only available for registered users|cookies for the authentication|HTTP Error 403' "$TMP/download"; then
+  # -I 1: only the first item of a playlist, feed or multi-video post. The count is NA if the site gives none; without
+  # an index the link is a single item.
+  # Fragments: by default yt-dlp retries without a pause, then leaves the lost one out. Pause up to 75 s in all, then fail.
+  fetch() {
+    yt-dlp -q --no-warnings --no-playlist -I 1 --abort-on-unavailable-fragments --retry-sleep fragment:exp=1:10 \
+      --no-simulate --no-mtime --print after_move:filepath --print 'after_move:%(playlist_count)s %(playlist_index)s' \
+      -f "$FORMATS" --merge-output-format mp4 -o "$TMP/%(id)s.%(ext)s" "$SRC" </dev/null 2>"$TMP/download"
+  }
+  # YouTube now and then answers one 403 and serves the same request a moment later.
+  one_403() { grep -q 'HTTP Error 403' "$TMP/download" && ! grep -q 'fragment' "$TMP/download"; }
+  IN="$(fetch)" || { one_403 && sleep 2 && IN="$(fetch)"; } || {
+    if grep -q 'fragment .* not found' "$TMP/download"; then
+      fail 'download failed. The site stopped serving part of the media. Try again later or pass a local file'
+    elif grep -Eqi 'login required|sign in|private video|video is private|only available for registered users|cookies for the authentication|HTTP Error 403' "$TMP/download"; then
       fail 'access denied. Pass a local copy of the media instead'
     fi
     fail 'download failed. Check the URL and connection or pass a local file'
   }
-  IN="${IN%%$'\n'*}"  # first file only (an X post with several videos is still a playlist)
+  ITEMS="${IN##*$'\n'}"; IN="${IN%%$'\n'*}"
   [[ -f $IN ]] || fail "no media downloaded. Pass a direct media URL or local file"
-  NAME="$(basename "${IN%.*}")"
+  case $ITEMS in
+    1\ *|*' NA') ;;
+    NA*) echo "warning: this link is a list. Only its first item was transcribed. Pass the other items' own links" >&2;;
+    *) echo "warning: this link has ${ITEMS% *} items. Only the first was transcribed. Pass the other items' own links" >&2;;
+  esac
 else
   IN="$SRC"
 fi
@@ -497,8 +515,8 @@ done
 if (( KEEP_VIDEO )); then
   # downloads are bulky: keep them in /tmp (cleared on reboot; pruned at startup after 3 days)
   if [[ "$IN" == "$TMP"/* ]]; then
-    VID="/tmp/vidscribe/videos/$(basename "$IN")"
-    { mkdir -p /tmp/vidscribe/videos && mv -f "$IN" "$VID"; } 2>/dev/null || fail 'cannot save video. Check free space or use -a'
+    VID="$VIDEOS/$BASE"
+    mv -f "$IN" "$VID" 2>/dev/null || fail "cannot save video. Check free space or use -a. The transcript is $OUT.$FMT"
   elif [[ "$IN" == /* ]]; then VID="$IN"
   else VID="$PWD/$IN"
   fi
