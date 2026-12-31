@@ -28,6 +28,8 @@ jobs:
         run: bash tests/cues.sh
       - name: Test CLI contracts
         run: bash tests/cli.sh
+      - name: Test audio tracks and file names
+        run: bash tests/audio.sh && bash tests/files.sh
 
   linux:
     strategy:
@@ -54,11 +56,15 @@ jobs:
           ./install.sh
       - name: Test CLI fixtures, language names and speech output
         run: |
+          tests/audio.sh
           tests/cli.sh
           tests/cues.sh
+          tests/downloads.sh
+          tests/files.sh
           tests/language-names.sh
           tests/output.sh
           tests/silent-video.sh
+          tests/whisper.sh
       - name: Fall back to Nano when the NVIDIA install finds no GPU
         run: |
           full="$HOME/.local/share/vidscribe/cohere"
