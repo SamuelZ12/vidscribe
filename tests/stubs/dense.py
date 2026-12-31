@@ -1,18 +1,21 @@
 """Dense speech without a model. Every second of the audio holds its own number as a constant level, and Whisper needs $TOKENS
 (30) tokens to write it down (900 for second $HOPELESS). Like Whisper, write() stops at 224
-tokens, wherever that is. Of a piece over 6 s with second $UNSURE it is unsure, and writes only the first word."""
+tokens, wherever that is. Of a piece of 4 s or more with second $UNSURE it is unsure, and writes only the first word."""
 import os
 
 import numpy as np
 
 
+def readings(samples):  # ten a second
+    return np.rint(np.asarray(samples)[::1600] * 32768 / 100).astype(int)
+
+
 def unsure(samples):
-    level = int(os.environ.get('UNSURE', -1)) * 100 / 32768
-    return len(samples) > 6 * 16000 and bool(np.isclose(samples, level).any())
+    return len(samples) >= 4 * 16000 and int(os.environ.get('UNSURE', -1)) in readings(samples)
 
 
 def write(samples):
-    numbers = np.rint(np.asarray(samples)[::1600] * 32768 / 100).astype(int)  # ten readings a second
+    numbers = readings(samples)
     if unsure(samples):
         numbers = numbers[:1]
     words, tokens = [], 0
