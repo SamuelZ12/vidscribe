@@ -221,8 +221,9 @@ if [[ -z "$AUDIO" ]]; then
 else
   need "$STT"
   WAV="$TMP/in16k.wav"
+  REPORT=$(sed "s/[\\\\:']/\\\\&/g; s/%/%%/g" <<< "$TMP/report")  # ffmpeg reads these characters itself
   decode() {
-    FFREPORT="file=$TMP/report:level=40" ffmpeg -nostdin -loglevel error -y -i "$IN" "$@" -ac 1 -ar 16000 "$WAV" 2>"$TMP/decode"
+    FFREPORT="file=$REPORT:level=40" ffmpeg -nostdin -loglevel error -y -i "$IN" "$@" -ac 1 -ar 16000 "$WAV" 2>"$TMP/decode"
   }
   # Fill a late start or a hole of over 0.1 s with silence, so cue times match the video.
   FILTER=(-af aresample=async=1:min_comp=0.1:first_pts=0); TRACK=()
@@ -231,13 +232,18 @@ else
     TRACK=(-map "0:${AUDIO%%[!0-9]*}")
     decode "${FILTER[@]}" "${TRACK[@]}" || fail 'cannot decode audio. Check free space or pass a playable local copy'
   fi
-  # Where times jump back, as in recordings joined end to end, the filter drops the speech after the jump. Decode without
-  # it then, and also for the small overlaps between stream pieces unless there was a gap to fill.
-  JUMP=$(awk '/discarding .* audio samples/ {cut += $(NF-2)} /adding .* samples of silence/ {gap = 1}
-    END {print (cut > 48000 ? 2 : cut && !gap)}' "$TMP/report" 2>/dev/null || echo 0)
+  # The filter goes wrong where times jump: it drops speech after a jump back (recordings joined end to end), fills a
+  # broken timestamp with hours of silence, and after a change of format (an ad, joined mp3s) adds all the time so far again.
+  # So keep its output only if it cut at most 0.5 s, filled at most an hour and was never rebuilt. A rebuild alone needs no warning.
+  # The log counts cut samples at the output rate and filled ones at the input rate.
+  JUMP=$(awk 'BEGIN {rate = 48000}
+    /Parsed_aresample_0.* -> / {builds++; if (match($0, / r:[0-9]+/)) rate = substr($0, RSTART + 3, RLENGTH - 3)}
+    /discarding .* audio samples/ {cut += $(NF-2) / 16000}
+    /adding .* samples of silence/ {fill += $(NF-4) / rate}
+    END {print (builds > 1 ? 1 + (cut > 0.5) : 2 * (cut > 0.5 || fill > 3600))}' "$TMP/report" 2>/dev/null || echo 0)
   if (( JUMP )); then
     decode ${TRACK[@]+"${TRACK[@]}"} || fail 'cannot decode audio. Check free space or pass a playable local copy'
-    (( JUMP == 2 )) && echo 'warning: audio timestamps jump back. All speech is kept, but cue times may not match the video' >&2
+    (( JUMP == 2 )) && echo 'warning: audio timestamps jump. All speech is kept, but cue times may not match the video' >&2
   fi
   TRACKS=$(grep -Eo '^[0-9]+' <<< "$AUDIO" | sort -nu | tr '\n' ' ')
   if [[ $TRACKS == *' '*' ' ]]; then

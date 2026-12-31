@@ -30,7 +30,38 @@ name='recordings joined end to end keep all speech'
 cat whole.webm whole.webm > joined.webm
 run 0 joined.webm
 heard 12
-says 'audio timestamps jump back'
+says 'audio timestamps jump'
+echo "ok: $name"
+
+name='a file with both a gap and an overlap keeps all speech'
+make -i whole.webm -c copy -bsf:a 'setts=ts=PTS+if(gte(PTS*TB\,2)\,1/TB)-if(gte(PTS*TB\,4)\,1/TB)' both.webm
+run 0 both.webm
+heard 6
+says 'audio timestamps jump'
+echo "ok: $name"
+
+name='a broken timestamp does not become hours of silence'
+make -i whole.webm -c copy -bsf:a 'setts=ts=PTS+if(gte(PTS*TB\,3)\,7200/TB)' broken.webm
+run 0 broken.webm
+heard 6
+says 'audio timestamps jump'
+echo "ok: $name"
+
+name='a change from 5.1 to stereo adds no time'  # as when a broadcast goes to an ad
+make -f lavfi -i sine=duration=3 -c:a aac -ac 6 show.ts
+make -f lavfi -i sine=duration=3 -c:a aac -ac 2 ad.ts
+cat show.ts ad.ts > tv.ts
+run 0 tv.ts
+heard 6
+[[ $(cat stderr) == transcript:* ]] || no 'warned'
+echo "ok: $name"
+
+name='any TMPDIR works'
+for dir in 'a:b' 'a\b' "it's" '50%'; do
+  mkdir "$dir"
+  TMPDIR="$tmp/$dir" run 0 tv.ts
+  heard 6
+done
 echo "ok: $name"
 
 name='two audio tracks are pointed out'
