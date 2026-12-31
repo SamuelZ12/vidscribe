@@ -520,3 +520,23 @@ The shipped quiet-point search checks the last 100 ms of the window too, matchin
 Final check after `./install.sh`, with `bin/vidscribe --timed https://www.youtube.com/watch?v=Unzc731iCUY`, including video download, conversion and writing both files. Model download happens at install. Ubuntu 24.04 returned access denied once. The unchanged retry took 131.430 s (29.08×). The Lorne `feature-film-studio:pi-mode-3` image under uid 65534 with an empty scratch home took 117.204 s (32.61×). Installation added 929 MB to that home. Both successful runs printed 910 cues, exited 0 and scored 3.92% (343 edits). Their SRTs were byte-identical. The URL download was not the benchmark WAV. Both images were arm64. This is not a speed estimate for Lorne's x86 VM.
 
 On Ubuntu `bin/vidscribe --timed https://www.youtube.com/watch?v=ive5H8hCBFs` printed 90 cues in 18.891 s at 2.62% CER versus the Mac's 1.67%. The earlier Mandarin run also needed one retry after access denied.
+
+## NVIDIA H100
+
+2026-12-31, commit `49edb64`. One H100 80 GB on a cloud VM with 26 vCPUs (Xeon Platinum 8481C), Ubuntu 22.04, driver 580.196.07, with CUDA 12 cuBLAS and cuDNN 9 already on the library path. `./install.sh` ran unchanged with Python 3.12. Same recordings, references and scoring as [Linux speech models](#linux-speech-models). The machine was lent for the test.
+
+Seconds are the median wall time of a new process on a local WAV, including model loading and writing the SRT. Weights were already downloaded.
+
+| Command or model | Runs | English, 64 min | English WER | Mandarin, 7 min | Mandarin CER |
+|---|---:|---:|---:|---:|---:|
+| `-m turbo` on the H100 | 5 | 14.6 s (262×) | 4.08% | 3.6 s (121×) | 10.13% |
+| Default (Nano), CPU | 3 | 127.1 s (30×) | 3.90% | 14.6 s (30×) | 2.62% |
+| `-m turbo`, GPU hidden, CPU | 1 | 377.2 s (10×) | 4.03% | 53.8 s (8×) | 10.13% |
+| Full Cohere Transcribe 2 on the H100, not in vidscribe | 3 | 21.6 s (177×) | 3.91% | 9.5 s (46×) | 1.67% |
+
+- **For English on an NVIDIA GPU, use `-m turbo`.** It was 8.7× faster than the default and made 16 more word errors out of 8,741 words (357 against 341).
+- **For Mandarin, keep the default.** Turbo made 85 character errors out of 839, Nano 22. Most of Turbo's (62) were missing characters, and it missed the same number on the CPU.
+- Turbo's GPU memory peaked at 2.8 GB, sampled every 200 ms, so a much smaller card should have room. Only the H100 was tested.
+- Turbo's five runs took 14.5 to 14.7 s on English and gave the same text each time. The CLI decodes 4 pieces at a time. Larger batches were not tried.
+- Full Cohere ran in a separate script with Transformers 5.27.1, PyTorch 2.11.0, bf16 and 32 pieces per batch. The table shows the median of its three WERs (3.90 to 3.92%). One run with 128 pieces per batch took 14.2 s at 3.92%. GPU memory peaked at 9.5 GB with 32 and 18.1 GB with 128. It matched Turbo's speed on English with the Mac default's Mandarin accuracy, so it is the candidate if vidscribe gets a dedicated NVIDIA backend. It would add PyTorch to the install.
+- The CPU rows use the CLI's own limit of 4 threads, not all 26 vCPUs.

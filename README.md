@@ -48,7 +48,7 @@ Plain `txt` prints in full. `-f srt`, `-f vtt` and `-f json` write files without
 
 A 64-minute lecture took about 35 s on an M5 Pro Mac mini and [131 s on Linux with four ARM CPUs](docs/measurements.md#linux-speech-models), download included. Outputs stay in `/tmp/vidscribe/` for 3 days.
 
-Both defaults detect 14 languages, including Mandarin. For another language or to bias names with `-c`, vidscribe switches to Whisper Turbo on Linux or Qwen3-ASR on Mac. To use an NVIDIA GPU on Linux, see [`-m turbo` and CUDA requirements](docs/usage.md#linux). Full [usage](docs/usage.md).
+Both defaults detect 14 languages, including Mandarin. For another language or to bias names with `-c`, vidscribe switches to Whisper Turbo on Linux or Qwen3-ASR on Mac. To use an NVIDIA GPU on Linux, pass `-m turbo`: the same lecture took [15 s on an H100](docs/measurements.md#nvidia-h100), from a local file. See the [CUDA requirements](docs/usage.md#linux). Full [usage](docs/usage.md).
 
 ## Agent skill
 
