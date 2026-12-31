@@ -550,3 +550,18 @@ Seconds are the median wall time of a new process on a local WAV, including mode
 - GPU memory peaked at 18.3 GB with 128 pieces at a time. With PyTorch capped at 12, 8, 6 and 5 GB on the same H100, it cut the batch to 32, 16, 8 and 1 to 3 pieces and finished with English at 3.97 to 3.98% and Mandarin at 1.67%. A real card of that size was not tested.
 - With fp16, for cards without bf16, English scored 3.97% and Mandarin 1.67%.
 - The install takes 9.8 GB on disk.
+
+## Whisper past 224 tokens
+
+2026-12-31. Whisper writes at most 224 tokens for a window of up to 30 s, and both faster-whisper's batched pipeline and mlx-audio can then move on and lose the rest. The Mac also redid text that compresses well at a higher temperature. That test counts UTF-8 bytes, so it took good Tamil for a loop and kept random words. The Mac now decodes once at temperature 0, without the previous window's text, as Linux does. Both redo a full window in shorter pieces: 10 s and then 5 s on Linux, halves down to about 2 s on Mac. Synthetic voices except where noted. "Before" is commit `e4fe092`.
+
+| Audio | Where | Before | After |
+|---|---|---|---|
+| Hindi, 40 s | Linux, `-l hi` | 448 characters, 3 of 4 checked phrases missing | 576, none missing |
+| Hindi from YouTube, 90 s | Linux, `-l hi` | 790 characters | 1064 |
+| Bengali, 36 s | Mac, Whisper Turbo | first sentence only | every sentence, some words garbled |
+| Tamil, 29 s | Mac, Whisper Turbo | mostly random words | every sentence |
+| Telugu, 32 s | Mac, Whisper Turbo | first sentence only | every sentence, with loops at the ends of six pieces, all warned about |
+| English, 240 numbered sentences, 17 min | Mac, Whisper Turbo | 219 of 240 | 240 of 240 |
+
+Stopping at 8 s pieces instead of about 2 s left 13 s of the Bengali as warned loops, and Telugu warned about 24 s instead of 15 s.

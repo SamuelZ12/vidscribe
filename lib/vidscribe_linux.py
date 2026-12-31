@@ -198,10 +198,25 @@ def whisper(audio, model, language, context, diagnostics):
         engine = WhisperModel(path, device=device, compute_type=compute_type, cpu_threads=4)
         if not engine.model.is_multilingual and language not in (None, 'en'):
             sys.exit('vidscribe: English-only model')
-        segments, _ = BatchedInferencePipeline(model=engine).transcribe(
-            samples, language=language, hotwords=context, beam_size=1, batch_size=4,
-            multilingual=language is None and engine.model.is_multilingual)
-        return [dict(start=s.start, end=s.end, text=s.text.strip()) for s in segments if s.text.strip()]
+        pipeline = BatchedInferencePipeline(model=engine)
+
+        def cues(start, end, chunk):
+            # Whisper writes at most 224 tokens per chunk (220 with long hotwords), about 15 s of Hindi, and the
+            # pipeline moves on to the next chunk. Redo a full one in shorter chunks.
+            segments, _ = pipeline.transcribe(
+                samples[int(start * 16000):int(end * 16000)], language=language, hotwords=context, beam_size=1,
+                batch_size=4, chunk_length=chunk, multilingual=language is None and engine.model.is_multilingual)
+            found = []
+            for s in list(segments):
+                first, last = start + s.start, start + s.end
+                full = len(s.tokens) >= 220
+                redone = cues(first, last, 10 if chunk > 10 else 5) if full and chunk > 5 else []
+                if full and not redone:
+                    print(f'warning: transcript cut off in {timestamp(first)[:8]}-{timestamp(last)[:8]}', file=diagnostics)
+                found += redone or [dict(start=first, end=last, text=s.text.strip())]
+            return [c for c in found if c['text']]
+
+        return cues(0, len(samples) / 16000, 30)
 
     if cuda_ready():
         try:
