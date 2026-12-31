@@ -20,7 +20,7 @@ It takes about a second, needs only `ffmpeg`, and exits 0 when it passes. If you
 
 Use [Conventional Commits](https://www.conventionalcommits.org) (`fix: ...`, `docs: ...`) and keep each PR to one change.
 
-On Linux `tests/output.sh` synthesizes speech with the `flite` filter included in Ubuntu's FFmpeg. To run `tests/model-choice.sh` locally, allow a first download of Whisper Turbo. CI records the arguments passed to Whisper instead.
+On Linux `tests/output.sh` synthesizes speech with the `flite` filter included in Ubuntu's FFmpeg. To run `tests/model-choice.sh` locally, allow a first download of Whisper Turbo. CI records the arguments passed to Whisper instead. CI has no GPU, so run changes to the NVIDIA path on a real one.
 
 ## Changing a default
 

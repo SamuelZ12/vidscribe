@@ -59,6 +59,19 @@ jobs:
           tests/language-names.sh
           tests/output.sh
           tests/silent-video.sh
+      - name: Fall back to Nano when the NVIDIA install finds no GPU
+        run: |
+          full="$HOME/.local/share/vidscribe/cohere"
+          ffmpeg -nostdin -v error -f lavfi -i 'flite=text=Hello there this is a test of the microphone.' "$RUNNER_TEMP/hi.wav"
+          status=0
+          bin/vidscribe "$RUNNER_TEMP/hi.wav" -m CohereLabs/cohere-transcribe-2.0 2>"$RUNNER_TEMP/err" || status=$?
+          test "$status" = 1
+          grep -q 'install.sh --nvidia' "$RUNNER_TEMP/err"
+          mkdir "$full"
+          PYTHONPATH="$PWD/.github/fixtures-no-gpu" bin/vidscribe "$RUNNER_TEMP/hi.wav" >"$RUNNER_TEMP/out" 2>"$RUNNER_TEMP/err"
+          rmdir "$full"
+          grep -iq microphone "$RUNNER_TEMP/out"
+          grep -q 'warning: GPU transcription failed (no usable GPU)' "$RUNNER_TEMP/err"
       - name: Check model routing without downloading Whisper
         run: |
           export WHISPER_CALLS="$RUNNER_TEMP/whisper-calls"

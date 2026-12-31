@@ -1,5 +1,6 @@
 """Linux speech backends. Both yield cues with start and end in seconds."""
 from html import escape
+from itertools import islice
 import json
 from pathlib import Path
 import sys
@@ -97,6 +98,55 @@ def nano(audio, language, cues, diagnostics):
         yield from cues(text, [w for w in words if w['start'] is not None and w['word'].strip()], start, end)
 
 
+def cohere(audio, language, cues, diagnostics):
+    import torch
+    from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor
+
+    if not torch.cuda.is_available():
+        raise RuntimeError('no usable GPU')
+    root = Path(sys.prefix) / 'cohere'
+    dtype = torch.bfloat16 if torch.cuda.is_bf16_supported(including_emulation=False) else torch.float16
+    processor = AutoProcessor.from_pretrained(root, local_files_only=True)
+    model = AutoModelForSpeechSeq2Seq.from_pretrained(root, dtype=dtype, local_files_only=True).to('cuda').eval()
+    stops = {model.generation_config.eos_token_id, model.generation_config.pad_token_id}
+
+    @torch.inference_mode()
+    def run(group):
+        inputs = processor.apply_transcription_request(
+            [samples for _, samples in group], language=language, transcript_mode='clean').to('cuda', dtype=dtype)
+        limit = 32 + int(25 * max(len(samples) for _, samples in group) / 16000)
+        output = model.generate(**inputs, return_alignment_logits=True, do_sample=False, max_new_tokens=limit)
+        texts = processor.decode(output.sequences, skip_special_tokens=True)
+        aligned = processor.align_word_timestamps(texts, output.alignment_logits, inputs['attention_mask'], language=language)
+        full = output.sequences.shape[1] - inputs['decoder_input_ids'].shape[1] >= limit
+        for (start, samples), text, times, last in zip(group, texts, aligned, output.sequences[:, -1].tolist(), strict=True):
+            end = start + len(samples) / 16000
+            if full and last not in stops:
+                warnings.append(f'warning: transcript cut off in {timestamp(start)[:8]}-{timestamp(end)[:8]}')
+            words = [dict(word=w['text'], start=start + w['timestamp'][0], end=start + w['timestamp'][1])
+                     for w in times['chunks'] if w['text'].strip()]
+            if text:
+                segments.extend(cues(text, words, start, end))
+
+    # An H100 peaked at 9.5 GB with 32 pieces at a time and 18.1 GB with 128. Smaller cards halve the batch until it fits.
+    size = 128 if torch.cuda.mem_get_info()[0] >= 24e9 else 32
+    source, segments, warnings = pieces(audio), [], []
+    group = list(islice(source, size))
+    while group:
+        try:
+            run(group[:size])
+            group = group[size:] or list(islice(source, size))
+            continue
+        except torch.OutOfMemoryError:
+            size = min(size, len(group)) // 2
+            if not size:
+                raise
+        torch.cuda.empty_cache()
+    for warning in warnings:  # only once the whole file worked: a failure reruns it on the CPU
+        print(warning, file=diagnostics)
+    return segments
+
+
 def whisper_language(language):
     from faster_whisper.tokenizer import _LANGUAGE_CODES
     import pycountry
@@ -170,9 +220,19 @@ def transcribe(options, cues, diagnostics):
     language = options.get('--language')
     model = options['--model']
     with wave.open(options['--audio']) as audio:
-        if cues:
+        segments = None
+        if model == 'CohereLabs/cohere-transcribe-2.0':
+            if not (Path(sys.prefix) / 'cohere').exists():
+                sys.exit('vidscribe: full Cohere not installed')
+            try:
+                segments = cohere(audio, language, cues, diagnostics)
+            except Exception as error:  # driver, library and memory errors share no narrower type
+                reason = str(error).split('. ')[0].split('\n')[0]
+                print(f'warning: GPU transcription failed ({reason}). Using Cohere Transcribe 2 Nano on CPU', file=diagnostics)
+                audio.rewind()
+        if segments is None and cues:
             segments = list(nano(audio, language, cues, diagnostics))
-        else:
+        elif segments is None:
             segments = whisper(audio, model, language, options.get('--context'), diagnostics)
     fmt = options['--format']
     with open(options['--output-path'] + '.' + fmt, 'w', encoding='utf-8') as out:

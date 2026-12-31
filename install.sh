@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 root=$(cd "$(dirname "$0")" && pwd)
+envdir="$HOME/.local/share/vidscribe"
+nvidia=0
+if [[ $# == 1 && $1 == --nvidia ]]; then nvidia=1
+elif (( $# )); then echo 'usage: ./install.sh [--nvidia]' >&2; exit 2; fi
+[[ -L $envdir/cohere ]] && nvidia=1  # updates keep the NVIDIA install
+if (( nvidia )) && [[ $(uname -sm) != 'Linux x86_64' ]]; then echo 'error: --nvidia needs x86_64 Linux' >&2; exit 1; fi
 case "$(uname -sm)" in
   'Darwin arm64')
     command -v brew >/dev/null || { echo "install Homebrew first: https://brew.sh" >&2; exit 1; }
@@ -16,14 +22,18 @@ case "$(uname -sm)" in
       command -v "$cmd" >/dev/null || { echo "error: install Python 3.11+ with venv and ffmpeg first" >&2; exit 1; }
     done
     python3 -I -c 'import sys; sys.exit(sys.version_info < (3, 11))' || { echo 'error: install Python 3.11 or newer' >&2; exit 1; }
-    envdir="$HOME/.local/share/vidscribe"
     if [[ -L $envdir/bin/python && ! -x $envdir/bin/python ]]; then
       echo "error: broken Python environment. Move $envdir aside and rerun ./install.sh" >&2
       exit 1
     fi
     python3 -I -m venv "$envdir"
     "$envdir/bin/python" -I -m pip install --no-cache-dir 'numpy>=2,<3' 'onnxruntime>=1.28,<2' 'tokenizers>=0.21,<1' 'faster-whisper==1.2.1' 'yt-dlp[default]' pycountry
-    "$envdir/bin/python" -I "$root/lib/install_linux.py"
+    if (( nvidia )); then
+      "$envdir/bin/python" -I -m pip install --no-cache-dir 'torch==2.11.0' 'torchaudio==2.11.0' 'transformers==5.27.1'
+      "$envdir/bin/python" -I "$root/lib/install_linux.py" --nvidia
+    else
+      "$envdir/bin/python" -I "$root/lib/install_linux.py"
+    fi
     command -v deno >/dev/null || echo 'note: some YouTube URLs need Deno on PATH (https://deno.com/)' >&2
     ;;
   *) echo 'vidscribe needs an Apple Silicon Mac or x86_64/arm64 Linux' >&2; exit 1;;
