@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Whisper stops at 224 tokens a window, and on a Mac also at a pause. No speech may go missing without a warning. Runs both backends on a
+# Whisper stops at 224 tokens a window and skips speech after a pause or by a quiet speaker. No speech may go missing without a warning. Runs both backends on a
 # stand-in for Whisper, so it needs only numpy.
 set -euo pipefail
 . "$(dirname "$0")/setup.sh"
@@ -44,7 +44,16 @@ for file in dense:70 short:8; do
 done
 name='Linux: a stretch that stays cut off is named'
 HOPELESS=5 linux hopeless.wav | words | grep -qx s20 || no 'the end is missing'
-says 'warning: transcript cut off in 00:00:00-00:00:05'
+says 'warning: transcript cut off in 00:00:0'
+echo "ok: $name"
+name='Linux: a quiet speaker is written'
+TOKENS=5 linux dense.wav | words | diff - <(all 70) || no 'words differ'
+echo "ok: $name"
+name='Linux: a piece Whisper was unsure of is redone'
+UNSURE=30 linux dense.wav | words | diff - <(all 70) || no 'words differ'
+echo "ok: $name"
+name='Linux: noise is not transcribed'  # Whisper writes "Thank you." on it, and the voice detector hears nothing
+[[ -z $(TOKENS=0 linux short.wav) ]] || no 'transcribed noise'
 echo "ok: $name"
 
 mac() { run 0 "$1" -l hi -m mlx-community/whisper-large-v3-turbo-asr-fp16 "${@:2}"; }
@@ -57,6 +66,10 @@ for file in dense:70 short:8; do
 done
 name='Mac: speech after a pause is written'  # too few tokens to reach the limit, but Whisper stops early in a long window
 TOKENS=5 mac dense.wav
+words < "$tmp/stdout" | diff - <(all 70) || no 'words differ'
+echo "ok: $name"
+name='Mac: a piece Whisper was unsure of is redone'
+UNSURE=30 mac dense.wav
 words < "$tmp/stdout" | diff - <(all 70) || no 'words differ'
 echo "ok: $name"
 name='Mac: silence is not transcribed'  # Whisper writes "Thank you." on it

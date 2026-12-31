@@ -483,19 +483,22 @@ if is_cohere:
 def in_pieces(generate, load_audio, sr=16000):
     # In a 30 s window Whisper often stops at a pause or a new speaker, and always after 224 tokens (about 15 s of Hindi).
     # mlx-audio can then move on to the next window and lose the rest. So give it pieces of up to 10 s cut at quiet
-    # points, and redo one that still reaches the limit in halves, down to about 2 s.
+    # points. Redo one in halves, down to about 2 s, if it still reaches the limit or if Whisper was unsure: then it can
+    # skip a sentence or repeat a word instead.
     def run(self, wav, at, kw):  # at: where wav starts in the file, in samples
         out = generate(self, wav, **kw)
         segs = [dict(s, start=s["start"] + at / sr, end=s["end"] + at / sr) for s in out.segments]
-        if sum(len(s["tokens"]) for s in segs) >= 224:
+        full = sum(len(s["tokens"]) for s in segs) >= 224
+        if full or any(s["avg_logprob"] < -0.7 for s in segs):
             kw, redone = dict(kw, language=out.language), []
             if len(wav) >= 4 * sr:
                 cut = quietest(wav, sr)
                 redone = run(self, wav[:cut], at, kw)[0] + run(self, wav[cut:], at + cut, kw)[0]
             if redone:
                 return redone, out
-            span = "-".join(time.strftime("%H:%M:%S", time.gmtime(t / sr)) for t in (at, at + len(wav)))
-            print(f"warning: transcript cut off in {span}", file=diagnostics)
+            if full:
+                span = "-".join(time.strftime("%H:%M:%S", time.gmtime(t / sr)) for t in (at, at + len(wav)))
+                print(f"warning: transcript cut off in {span}", file=diagnostics)
         return segs, out
     @functools.wraps(generate)  # mlx-audio reads the signature
     def whole(self, audio, *, language=None, **kw):

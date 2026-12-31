@@ -1,6 +1,6 @@
 from types import SimpleNamespace
 
-from dense import write
+from dense import unsure, write
 from mlx_audio.stt.utils import load_audio
 
 
@@ -13,5 +13,6 @@ class Model:
             if temperature != 0:
                 text += ' (retried)'
             end = min(start + 480000, len(wav))
-            segments.append(dict(id=len(segments), seek=start // 160, start=start / 16000, end=end / 16000, text=text, tokens=tokens))
+            segments.append(dict(id=len(segments), seek=start // 160, start=start / 16000, end=end / 16000, text=text, tokens=tokens,
+                                 avg_logprob=-0.9 if unsure(wav[start:start + 480000]) else -0.1))
         return SimpleNamespace(text=''.join(s['text'] for s in segments), segments=segments, language=language)

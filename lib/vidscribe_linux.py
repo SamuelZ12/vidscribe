@@ -9,13 +9,13 @@ import wave
 import numpy as np
 
 
-def pieces(audio):
+def pieces(audio, most=35):  # up to most seconds, cut at the quietest 0.1 s of the last 5 s
     while audio.tell() < audio.getnframes():
         start = audio.tell()
-        samples = np.frombuffer(audio.readframes(35 * 16000), '<i2').astype(np.float32) / 32768
+        samples = np.frombuffer(audio.readframes(most * 16000), '<i2').astype(np.float32) / 32768
         if audio.tell() < audio.getnframes():
-            energy = (samples[30 * 16000:] ** 2).reshape(-1, 1600).sum(1)
-            end = 30 * 16000 + 1600 * int(energy.argmin())
+            energy = (samples[(most - 5) * 16000:] ** 2).reshape(-1, 1600).sum(1)
+            end = (most - 5) * 16000 + 1600 * int(energy.argmin())
             samples = samples[:end]
             audio.setpos(start + end)
         yield start / 16000, samples
@@ -187,6 +187,7 @@ def cuda_ready():
 
 def whisper(audio, model, language, context, diagnostics):
     from faster_whisper import BatchedInferencePipeline, WhisperModel, available_models, download_model
+    from faster_whisper.vad import VadOptions, get_speech_timestamps
 
     if model not in available_models():
         sys.exit('vidscribe: unknown Linux model')
@@ -198,6 +199,14 @@ def whisper(audio, model, language, context, diagnostics):
     path = download_model(model)
     samples = np.frombuffer(audio.readframes(audio.getnframes()), '<i2').astype(np.float32)
     samples /= 32768
+    audio.rewind()
+    # faster-whisper's default drops quiet speakers with its voice detector and then joins the rest into 30 s chunks, where
+    # Whisper skips some of it. So give it pieces of up to 10 s, leaving out only those below -60 dB.
+    spans = [dict(start=start, end=start + len(piece) / 16000) for start, piece in pieces(audio, 10)
+             if np.abs(piece).max() > 0.001]
+    if not spans:
+        return []
+    voices = get_speech_timestamps(samples, VadOptions(min_silence_duration_ms=160))
 
     def run(device, compute_type):
         engine = WhisperModel(path, device=device, compute_type=compute_type, cpu_threads=4)
@@ -205,23 +214,30 @@ def whisper(audio, model, language, context, diagnostics):
             sys.exit('vidscribe: English-only model')
         pipeline = BatchedInferencePipeline(model=engine)
 
-        def cues(start, end, chunk):
-            # Whisper writes at most 224 tokens per chunk (220 with long hotwords), about 15 s of Hindi, and the
-            # pipeline moves on to the next chunk. Redo a full one in shorter chunks.
+        def cues(spans):
             segments, _ = pipeline.transcribe(
-                samples[int(start * 16000):int(end * 16000)], language=language, hotwords=context, beam_size=1,
-                batch_size=4, chunk_length=chunk, multilingual=language is None and engine.model.is_multilingual)
+                samples, clip_timestamps=spans, language=language, hotwords=context, beam_size=1, batch_size=4,
+                multilingual=language is None and engine.model.is_multilingual)
             found = []
             for s in list(segments):
-                first, last = start + s.start, start + s.end
+                part = samples[int(s.start * 16000):int(s.end * 16000)]
+                if len(s.tokens) <= 3 and not any(v['start'] < s.end * 16000 and v['end'] > s.start * 16000 for v in voices):
+                    continue  # Whisper writes "Thank you." on noise
+                redone = []
+                # Whisper writes at most 224 tokens per piece (220 with long hotwords). Redo a full one in halves, and one it
+                # was unsure of: there it can skip a sentence or repeat a word instead.
                 full = len(s.tokens) >= 220
-                redone = cues(first, last, 10 if chunk > 10 else 5) if full and chunk > 5 else []
+                if (full or s.avg_logprob < -0.7) and len(part) >= 4 * 16000:
+                    low, high = len(part) // 4, 3 * len(part) // 4  # cut at the quietest 0.1 s of the middle half
+                    energy = np.convolve(part[low:high] ** 2, np.ones(1600), 'valid')
+                    middle = s.start + (low + int(energy.argmin()) + 800) / 16000
+                    redone = cues([dict(start=s.start, end=middle), dict(start=middle, end=s.end)])
                 if full and not redone:
-                    print(f'warning: transcript cut off in {timestamp(first)[:8]}-{timestamp(last)[:8]}', file=diagnostics)
-                found += redone or [dict(start=first, end=last, text=s.text.strip())]
+                    print(f'warning: transcript cut off in {timestamp(s.start)[:8]}-{timestamp(s.end)[:8]}', file=diagnostics)
+                found += redone or [dict(start=s.start, end=s.end, text=s.text.strip())]
             return [c for c in found if c['text']]
 
-        return cues(0, len(samples) / 16000, 30)
+        return cues(spans)
 
     if cuda_ready():
         try:
