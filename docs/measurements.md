@@ -551,17 +551,29 @@ Seconds are the median wall time of a new process on a local WAV, including mode
 - With fp16, for cards without bf16, English scored 3.97% and Mandarin 1.67%.
 - The install takes 9.8 GB on disk.
 
-## Whisper past 224 tokens
+## Whisper in short pieces
 
-2026-12-31. Whisper writes at most 224 tokens for a window of up to 30 s, and both faster-whisper's batched pipeline and mlx-audio can then move on and lose the rest. The Mac also redid text that compresses well at a higher temperature. That test counts UTF-8 bytes, so it took good Tamil for a loop and kept random words. The Mac now decodes once at temperature 0, without the previous window's text, as Linux does. Both redo a full window in shorter pieces: 10 s and then 5 s on Linux, halves down to about 2 s on Mac. Synthetic voices except where noted. "Before" is commit `e4fe092`.
+2026-12-31. Whisper writes at most 224 tokens for a window of up to 30 s. On the Mac it also often stopped at a pause or a new speaker. Both faster-whisper's batched pipeline and mlx-audio can then move on and lose the rest of the window. Linux now redoes a full window in pieces of 10 s and then 5 s. The Mac starts with pieces of up to 10 s cut at quiet points, and halves a full one down to about 2 s. mlx-audio also redid text that compresses well at a higher temperature. That test counts UTF-8 bytes, so it took good Tamil for a loop and kept random words. The Mac now decodes once at temperature 0, without the previous window's text, as Linux does.
+
+"Before" is commit `e4fe092`. Voices are synthetic except where noted. All Mac rows are Whisper Turbo.
 
 | Audio | Where | Before | After |
 |---|---|---|---|
 | Hindi, 40 s | Linux, `-l hi` | 448 characters, 3 of 4 checked phrases missing | 576, none missing |
 | Hindi from YouTube, 90 s | Linux, `-l hi` | 790 characters | 1064 |
-| Bengali, 36 s | Mac, Whisper Turbo | first sentence only | every sentence, some words garbled |
-| Tamil, 29 s | Mac, Whisper Turbo | mostly random words | every sentence |
-| Telugu, 32 s | Mac, Whisper Turbo | first sentence only | every sentence, with loops at the ends of six pieces, all warned about |
-| English, 240 numbered sentences, 17 min | Mac, Whisper Turbo | 219 of 240 | 240 of 240 |
+| Bengali, 36 s | Mac | first sentence only | every sentence, garbled in places, 2 s warned about |
+| Tamil, 29 s | Mac | mostly random words | every sentence |
+| Telugu, 32 s | Mac | first sentence only | every sentence, 5 s warned about |
+| English, 240 numbered sentences, 17 min | Mac | 219 of 240 | 240 of 240 |
 
-Stopping at 8 s pieces instead of about 2 s left 13 s of the Bengali as warned loops, and Telugu warned about 24 s instead of 15 s.
+**Ukrainian and Hebrew on the Mac.** The first 50 readable clips of each FLEURS dev set (real speech), joined with 0.7 s pauses into files of 8.5 min. `-l uk` and `-l he` ran Qwen3-ASR until this day, which lists neither.
+
+| Model | Ukrainian WER | Words written, of 796 | Hebrew WER | Words written, of 886 |
+|---|---:|---:|---:|---:|
+| Qwen3-ASR | 21.7% | 750 | 81.9% | 728 |
+| Whisper, 30 s windows | 25.8% | 680 | 56.2% | 559 |
+| Whisper, pieces of up to 15 s | 18.0% | 760 | 45.1% | 730 |
+| **Whisper, pieces of up to 10 s** | **12.4%** | 793 | **38.0%** | 831 |
+| Whisper, one clip at a time | 10.3% | 805 | 36.9% | 838 |
+
+The clips are about 10 s long, so this test favours 10 s pieces. On continuous speech they cost a little: against the default model's text, one English clip went from 2.7% to 3.5% and another stayed at 3.9%, and synthetic Hindi went from 6.4% to 7.8% character errors. Whisper took 26 s for the Ukrainian file, Qwen3-ASR 18 s. On noise Whisper writes "Thank you." once per piece, so more often than before. Digital silence is skipped.

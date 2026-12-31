@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Whisper stops at 224 tokens a window. No speech may go missing there without a warning. Runs both backends on a
+# Whisper stops at 224 tokens a window, and on a Mac also at a pause. No speech may go missing without a warning. Runs both backends on a
 # stand-in for Whisper, so it needs only numpy.
 set -euo pipefail
 . "$(dirname "$0")/setup.sh"
@@ -15,10 +15,12 @@ cd "$tmp"
 "$python" - <<'PY'
 import wave
 import numpy as np
-for name, seconds in (('dense', 70), ('hopeless', 20), ('short', 8)):
+for name, seconds in (('dense', 70), ('hopeless', 20), ('short', 8), ('padded', 8)):
     with wave.open(name + '.wav', 'wb') as w:
         w.setparams((1, 2, 16000, 0, 'NONE', None))
         w.writeframes(np.repeat(np.arange(1, seconds + 1) * 100, 16000).astype('<i2').tobytes())
+        if name == 'padded':
+            w.writeframes(bytes(2 * 16000 * 30))
 PY
 all() { seq -f 's%g' "$1"; }
 words() { tr -s ' \n' '\n' | grep . | uniq; }  # a word cut in two is written twice
@@ -53,6 +55,15 @@ for file in dense:70 short:8; do
   grep -q 'cut off' "$tmp/stderr" && no 'warned'
   echo "ok: $name"
 done
+name='Mac: speech after a pause is written'  # too few tokens to reach the limit, but Whisper stops early in a long window
+TOKENS=5 mac dense.wav
+words < "$tmp/stdout" | diff - <(all 70) || no 'words differ'
+echo "ok: $name"
+name='Mac: silence is not transcribed'  # Whisper writes "Thank you." on it
+mac padded.wav
+words < "$tmp/stdout" | grep -v s0 | diff - <(all 8) || no 'words differ'
+[[ $(grep -o s0 "$tmp/stdout" | wc -l) -le 1 ]] || no 'transcribed the silence'
+echo "ok: $name"
 name='Mac: cues of redone windows keep their times'
 mac dense.wav -f json
 "$python" - "$tmp/out/dense.json" <<'PY' || no 'times are off'

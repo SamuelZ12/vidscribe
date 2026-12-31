@@ -9,7 +9,7 @@ class Model:
         wav = load_audio(audio) if isinstance(audio, str) else audio
         segments = []
         for start in range(0, len(wav), 480000):  # on to the next window, whether this one was finished or not
-            text, tokens = write(wav[start:start + 480000])
+            text, tokens = write(wav[start:start + 480000][:12 * 16000])  # it can stop at a pause and skip the rest
             if temperature != 0:
                 text += ' (retried)'
             end = min(start + 480000, len(wav))

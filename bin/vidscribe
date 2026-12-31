@@ -245,6 +245,15 @@ import numpy as np
 def quietest(audio, sr):  # middle of the quietest 100 ms in the middle half
     lo, hi, w = len(audio) // 4, 3 * len(audio) // 4, sr // 10
     return lo + int(np.argmin(np.convolve(np.square(audio[lo:hi], dtype=np.float32), np.ones(w), "valid"))) + w // 2
+def pieces(wav, sr, most):  # spans of up to most seconds, cut at the quietest 0.1 s of the last 5 s (mlx-audio's split for Cohere)
+    spans, pos = [], 0
+    while pos < len(wav):
+        end = min(pos + most * sr, len(wav))
+        if end < len(wav):
+            e = np.square(np.array(wav[end - 5 * sr:end], dtype=np.float32)).reshape(-1, sr // 10).sum(axis=1)
+            end = end - 5 * sr + int(np.argmin(e)) * (sr // 10)
+        spans.append((pos, end)); pos = end
+    return spans
 AUTO = "--language" not in sys.argv  # no -l: detect the language of every piece (mlx-audio would force "en")
 # --- Cohere Transcribe 2 ---
 COHERE = dict(english="en", chinese="zh", mandarin="zh", japanese="ja", korean="ko", vietnamese="vi", arabic="ar",
@@ -292,13 +301,7 @@ if is_cohere:
         sr, c = self.sample_rate, self.config
         wav = load_audio(str(audio), sr=sr) if isinstance(audio, str) else mx.array(audio, dtype=mx.float32)
         prompt = self.prompt_tokens(language or "auto", "clean")
-        spans, pos = [], 0  # upstream's split: 35 s pieces, cut at the quietest 0.1 s of the last 5 s
-        while pos < len(wav):
-            end = min(pos + 35 * sr, len(wav))
-            if end < len(wav):
-                e = np.square(np.array(wav[end - 5 * sr:end], dtype=np.float32)).reshape(-1, 1600).sum(axis=1)
-                end = end - 5 * sr + int(np.argmin(e)) * 1600
-            spans.append((pos, end)); pos = end
+        spans = pieces(wav, sr, 35)
         segs, texts, gen = [], [], 0
         for b0 in range(0, len(spans), max_parallel_segments):
             group = spans[b0:b0 + max_parallel_segments]
@@ -461,40 +464,43 @@ if not AUTO and "whisper" in sys.argv[sys.argv.index("--model") + 1].lower():
     sys.argv[i] = code
 # --- end language normalisation (#22) ---
 # --- Whisper windows ---
-def redo_full(generate, load_audio, sr=16000):
-    # Whisper writes at most 224 tokens per 30 s window, about 15 s of Hindi, and mlx-audio can then move on to the
-    # next window and lose the rest. Redo such a window in halves cut at a quiet point, down to about 2 s.
+def in_pieces(generate, load_audio, sr=16000):
+    # In a 30 s window Whisper often stops at a pause or a new speaker, and always after 224 tokens (about 15 s of Hindi).
+    # mlx-audio can then move on to the next window and lose the rest. So give it pieces of up to 10 s cut at quiet
+    # points, and redo one that still reaches the limit in halves, down to about 2 s.
     def run(self, wav, at, kw):  # at: where wav starts in the file, in samples
-        out, segs, split = generate(self, wav, **kw), [], False
-        windows = [list(w) for _, w in itertools.groupby(out.segments, key=lambda s: s["seek"])]
-        starts = [w[0]["seek"] * sr // 100 for w in windows] + [len(wav)]
-        for w, a, b in zip(windows, starts, starts[1:]):
-            piece, redone = wav[a:min(a + 30 * sr, b)], []
-            full = sum(len(s["tokens"]) for s in w) >= 224
-            if full and len(piece) >= 4 * sr:
-                cut = quietest(piece, sr)
-                for half, t in ((piece[:cut], 0), (piece[cut:], cut)):
-                    redone += run(self, half, at + a + t, dict(kw, language=out.language)).segments
-            split = split or bool(redone)
-            if full and not redone:
-                span = "-".join(time.strftime("%H:%M:%S", time.gmtime((at + a + t) / sr)) for t in (0, len(piece)))
-                print(f"warning: transcript cut off in {span}", file=diagnostics)
-            segs += redone or [dict(s, start=s["start"] + at / sr, end=s["end"] + at / sr) for s in w]
-        out.segments = segs
-        if split:
-            out.text = "".join(s["text"] for s in segs)
-        return out
+        out = generate(self, wav, **kw)
+        segs = [dict(s, start=s["start"] + at / sr, end=s["end"] + at / sr) for s in out.segments]
+        if sum(len(s["tokens"]) for s in segs) >= 224:
+            kw, redone = dict(kw, language=out.language), []
+            if len(wav) >= 4 * sr:
+                cut = quietest(wav, sr)
+                redone = run(self, wav[:cut], at, kw)[0] + run(self, wav[cut:], at + cut, kw)[0]
+            if redone:
+                return redone, out
+            span = "-".join(time.strftime("%H:%M:%S", time.gmtime(t / sr)) for t in (at, at + len(wav)))
+            print(f"warning: transcript cut off in {span}", file=diagnostics)
+        return segs, out
     @functools.wraps(generate)  # mlx-audio reads the signature
-    def whole(self, audio, **kw):
+    def whole(self, audio, *, language=None, **kw):
         # mlx-audio takes text that compresses well for a loop. In UTF-8 dense Tamil does too, and the retries at a higher
         # temperature wrote random words. So decode once and without the previous window's text, as on Linux.
-        return run(self, np.array(load_audio(audio)), 0, dict(kw, temperature=0.0, condition_on_previous_text=False))
+        kw.update(temperature=0.0, condition_on_previous_text=False)
+        wav, out, segs = np.array(load_audio(audio)), None, []
+        if language is None:  # from the first 30 s, as mlx-audio does
+            language = generate(self, wav[:30 * sr], language=None, **kw).language
+        # On silence Whisper writes "Thank you.", so skip pieces below -60 dB.
+        for a, b in [(a, b) for a, b in pieces(wav, sr, 10) if np.abs(wav[a:b]).max() > 0.001] or [(0, min(10 * sr, len(wav)))]:
+            more, out = run(self, wav[a:b], a, dict(kw, language=language))
+            segs += more
+        out.segments, out.text = segs, "".join(s["text"] for s in segs)
+        return out
     return whole
 # --- end Whisper windows ---
 if "whisper" in sys.argv[sys.argv.index("--model") + 1].lower():
     from mlx_audio.stt.models.whisper.whisper import Model as Whisper
     from mlx_audio.stt.utils import load_audio
-    Whisper.generate = redo_full(Whisper.generate, load_audio)
+    Whisper.generate = in_pieces(Whisper.generate, load_audio)
 # mlx-audio drops --context (not a Qwen3-ASR generate() argument); the model's hotword field is system_prompt
 gen = {"language": None} if AUTO else {}
 if "--context" in sys.argv:
