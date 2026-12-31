@@ -59,7 +59,7 @@ $usage
   -f FORMAT         txt (default, stdout), srt, vtt or json. txt and srt keep video by default.
   --timed           Print cue times and text. Selects srt.
   --preview         Print up to 1200 characters of txt or --timed. Files stay complete.
-  -o DIR            Transcript directory (default: $OUTDIR)
+  -o DIR            Transcript directory (default: $OUTDIR). Files of the same name are replaced.
   -l LANG           Language name or code (default: auto)
   -c "hotwords"     Bias rare names with $HOTWORDS (default: none)
   -m MODEL          Model ID (default: $MODEL)
@@ -153,9 +153,10 @@ if [[ "$SRC" =~ ^https?:// ]]; then
   [[ -f $IN ]] || fail "no media downloaded. Pass a direct media URL or local file"
   NAME="$(basename "${IN%.*}")"
 else
-  IN="$SRC"; NAME="$(basename "${SRC%.*}")"
+  IN="$SRC"
 fi
-OUT="$OUTDIR/$NAME"
+BASE="$(basename "$IN")"; NAME="${BASE%.*}"  # only the file name: a folder may have a dot too
+OUT="$OUTDIR/${NAME:-$BASE}"
 AUDIO="$(ffprobe -v quiet -select_streams a:u -show_entries stream=index -of csv=p=0 "$IN" || true)"
 KEEP_VIDEO=0; VIDEO=""
 if (( WANT_VIDEO )) || [[ -z "$AUDIO" ]]; then
@@ -169,7 +170,7 @@ if [[ -z "$AUDIO" ]]; then
   elif (( ! KEEP_VIDEO )); then
     fail 'no audio track to transcribe. Omit -a and use -f txt to keep the video'
   fi
-  { : > "$OUT.srt"; } 2>/dev/null || fail "cannot write $OUT.srt. Use -o <writable-dir>"
+  : > "$TMP/result.srt"
   RUNFMT=srt; DUR=; PYTHON=python3
 else
   need "$STT"
@@ -437,9 +438,6 @@ PY
     fail "transcription failed. Check the model (-m $MODEL), network access for first use and available disk space"
   fi
   [[ -f "$TMP/result.$RUNFMT" ]] || fail 'no transcript produced. Check the model and rerun ./install.sh'
-  if [[ -d "$OUT.$RUNFMT" ]] || ! mv -f "$TMP/result.$RUNFMT" "$OUT.$RUNFMT" 2>/dev/null; then
-    fail 'cannot save transcript. Check free space and -o directory'
-  fi
 fi
 
 VIEW_DURATION=$DUR
@@ -448,7 +446,7 @@ if (( TIMED && KEEP_VIDEO )); then
 fi
 if [[ $RUNFMT != txt ]] || (( PREVIEW )); then
   need "$PYTHON"
-  "$PYTHON" - "$OUT.$RUNFMT" "$OUT.$FMT" "$KEEP_VIDEO" "$TIMED" "$PREVIEW" "$VIEW_DURATION" "$AUDIO" \
+  "$PYTHON" - "$TMP/result.$RUNFMT" "$OUT.$FMT" "$KEEP_VIDEO" "$TIMED" "$PREVIEW" "$VIEW_DURATION" "$AUDIO" \
     3>&2 >"$TMP/view" 2>/dev/null <<'PY' || fail "cannot read or write transcript. Check free space and -o directory"
 import json, os, re, sys
 from pathlib import Path
@@ -485,11 +483,16 @@ if timed == '1' or preview == '1':
         print(text, end='')
 PY
 else
-  LC_ALL=C grep -q '[^[:space:]]' "$OUT.txt" 2>/dev/null || {
-    [[ $? == 1 ]] || fail "cannot read $OUT.txt. Check the -o directory"
-    echo 'speech: none detected' >&2
-  }
+  LC_ALL=C grep -q '[^[:space:]]' "$TMP/result.txt" || echo 'speech: none detected' >&2
 fi
+
+# Print from this run's own copy: another run on a file of the same name may replace $OUT at any time.
+for f in "$TMP"/result.*; do
+  to="$OUT.${f##*.}"; new="$OUTDIR/.vidscribe.$$"
+  { [[ ! -d $to ]] && cp "$f" "$new" && mv -f "$new" "$to"; } 2>/dev/null || {
+    rm -f "$new"; fail 'cannot save transcript. Check free space and -o directory'
+  }
+done
 
 if (( KEEP_VIDEO )); then
   # downloads are bulky: keep them in /tmp (cleared on reboot; pruned at startup after 3 days)
@@ -505,12 +508,12 @@ fi
 # truncation check: model has silently stopped early on long media before
 # (Qwen3-ASR only: Cohere's cues end where speech ends, so trailing applause would trip it, and each of its
 # pieces has its own token cap, which warns above)
-if [[ $BACKEND == mlx && -n "$AUDIO" && $RUNFMT == srt && -f "$OUT.srt" ]] && (( ! IS_COHERE )); then
-  LAST="$(awk '/-->/ {split($0,a,"-->"); split(a[2],t,/[:,]/); last=t[1]*3600+t[2]*60+t[3]+t[4]/1000} END {print last+0}' "$OUT.srt")"
+if [[ $BACKEND == mlx && -n "$AUDIO" && $RUNFMT == srt ]] && (( ! IS_COHERE )); then
+  LAST="$(awk '/-->/ {split($0,a,"-->"); split(a[2],t,/[:,]/); last=t[1]*3600+t[2]*60+t[3]+t[4]/1000} END {print last+0}' "$TMP/result.srt")"
   awk -v l="${LAST:-0}" -v d="$DUR" 'BEGIN{ if (d-l > 30) printf "WARNING: last cue %.0fs < duration %.0fs; transcript ends early\n", l, d }' >&2
 fi
 
 echo "transcript: $OUT.$FMT" >&2
 if (( TIMED || PREVIEW )); then cat "$TMP/view"
-elif [[ $FMT == txt ]]; then cat "$OUT.txt"; fi
+elif [[ $FMT == txt ]]; then cat "$TMP/result.txt"; fi
 exit 0
