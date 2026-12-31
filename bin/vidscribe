@@ -193,7 +193,28 @@ if [[ -z "$AUDIO" ]]; then
 else
   need "$STT"
   WAV="$TMP/in16k.wav"
-  ffmpeg -nostdin -loglevel error -y -i "$IN" -ac 1 -ar 16000 "$WAV" 2>"$TMP/decode" || fail 'cannot decode audio. Check free space or pass a playable local copy'
+  decode() {
+    FFREPORT="file=$TMP/report:level=40" ffmpeg -nostdin -loglevel error -y -i "$IN" "$@" -ac 1 -ar 16000 "$WAV" 2>"$TMP/decode"
+  }
+  # Fill a late start or a hole of over 0.1 s with silence, so cue times match the video.
+  FILTER=(-af aresample=async=1:min_comp=0.1:first_pts=0); TRACK=()
+  if ! decode "${FILTER[@]}"; then
+    # ffmpeg can pick an iPhone's spatial track, which it cannot decode, over the AAC track that ffprobe found usable
+    TRACK=(-map "0:${AUDIO%%[!0-9]*}")
+    decode "${FILTER[@]}" "${TRACK[@]}" || fail 'cannot decode audio. Check free space or pass a playable local copy'
+  fi
+  # Where times jump back, as in recordings joined end to end, the filter drops the speech after the jump. Decode without
+  # it then, and also for the small overlaps between stream pieces unless there was a gap to fill.
+  JUMP=$(awk '/discarding .* audio samples/ {cut += $(NF-2)} /adding .* samples of silence/ {gap = 1}
+    END {print (cut > 48000 ? 2 : cut && !gap)}' "$TMP/report" 2>/dev/null || echo 0)
+  if (( JUMP )); then
+    decode ${TRACK[@]+"${TRACK[@]}"} || fail 'cannot decode audio. Check free space or pass a playable local copy'
+    (( JUMP == 2 )) && echo 'warning: audio timestamps jump back. All speech is kept, but cue times may not match the video' >&2
+  fi
+  TRACKS=$(grep -Eo '^[0-9]+' <<< "$AUDIO" | sort -nu | tr '\n' ' ')
+  if [[ $TRACKS == *' '*' ' ]]; then
+    echo "warning: $(wc -w <<< "$TRACKS" | tr -d ' ') audio tracks (streams ${TRACKS% }). Only one was transcribed. Extract one with: ffmpeg -i <file> -map 0:<stream> <track>.wav" >&2
+  fi
   if [[ -s $TMP/decode ]]; then echo 'warning: audio decoding errors. Parts of the transcript may be missing' >&2; fi
   DUR="$(ffprobe -v quiet -show_entries format=duration -of csv=p=0 "$WAV")" || fail 'cannot read audio duration. Pass a playable local copy'
   RUNFMT="$FMT"; (( KEEP_VIDEO )) && RUNFMT="srt"
