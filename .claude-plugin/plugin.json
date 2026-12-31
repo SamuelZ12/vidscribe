@@ -1,6 +1,6 @@
 {
   "name": "vidscribe",
-  "description": "Local transcripts and video frames for AI agents on Apple Silicon. Needs vidscribe installed from the repo README.",
+  "description": "Local transcripts and video frames for AI agents on Apple Silicon Macs and Linux. Needs vidscribe installed from the repo README.",
   "author": {
     "name": "Samuel Zhang",
     "url": "https://github.com/SamuelZ12"
@@ -13,6 +13,7 @@
     "speech-to-text",
     "video",
     "apple-silicon",
+    "linux",
     "mlx"
   ],
   "skills": "./skill"
