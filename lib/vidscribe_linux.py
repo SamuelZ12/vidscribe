@@ -206,7 +206,14 @@ def whisper(audio, model, language, context, diagnostics):
              if np.abs(piece).max() > 0.001]
     if not spans:
         return []
-    voices = get_speech_timestamps(samples, VadOptions(min_silence_duration_ms=160))
+
+    # The part of a span with a voice, and 1 s around it. Under 0.1 s of voice is an engine or a bird. The detector hears each span
+    # alone and at one level, because next to a loud speaker it misses a quiet one.
+    def voiced(span):
+        part = samples[int(span['start'] * 16000):int(span['end'] * 16000)]
+        part = part * (0.08 / np.sqrt((part ** 2).mean() + 1e-12))
+        found = get_speech_timestamps(part, VadOptions(min_speech_duration_ms=100, min_silence_duration_ms=160, speech_pad_ms=1000))
+        return [dict(start=span['start'] + found[0]['start'] / 16000, end=span['start'] + found[-1]['end'] / 16000)] if found else []
 
     def run(device, compute_type):
         engine = WhisperModel(path, device=device, compute_type=compute_type, cpu_threads=4)
@@ -215,14 +222,14 @@ def whisper(audio, model, language, context, diagnostics):
         pipeline = BatchedInferencePipeline(model=engine)
 
         def cues(spans):
-            segments, _ = pipeline.transcribe(
-                samples, clip_timestamps=spans, language=language, hotwords=context, beam_size=1, batch_size=4,
-                multilingual=language is None and engine.model.is_multilingual)
-            found = []
-            for s in list(segments):
+            spans = [v for s in spans for v in voiced(s)]  # in pauses, noise and music Whisper writes "Thank you." or worse
+            segments, found = [], []
+            for i in range(0, len(spans), 64):  # faster-whisper holds the features of all the pieces it is given
+                segments += pipeline.transcribe(
+                    samples, clip_timestamps=spans[i:i + 64], language=language, hotwords=context, beam_size=1, batch_size=4,
+                    multilingual=language is None and engine.model.is_multilingual)[0]
+            for s in segments:
                 part = samples[int(s.start * 16000):int(s.end * 16000)]
-                if len(s.tokens) <= 3 and not any(v['start'] < s.end * 16000 and v['end'] > s.start * 16000 for v in voices):
-                    continue  # Whisper writes "Thank you." on noise
                 redone = []
                 # Whisper writes at most 224 tokens per piece (220 with long hotwords). Redo a full one in halves, and one it
                 # was unsure of: there it can skip a sentence or repeat a word instead.
