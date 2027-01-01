@@ -70,6 +70,7 @@ cat > "$tmp/model-python" <<'SH'
 #!/usr/bin/env bash
 if [[ $2 != --model ]]; then exec python3 "$@"; fi
 echo 'model progress' >&2
+echo "$*" > "$(dirname "$0")/args"
 python3 - "$@" <<'PY'
 from pathlib import Path
 import os, sys
@@ -105,6 +106,39 @@ SIZE=1200 run 0 "$tmp/tone.wav" --preview
 cmp "$tmp/out" "$VIDSCRIBE_OUTDIR/tone.txt"
 run 0 "$tmp/tone.wav" --preview
 grep -q '^truncated: 1200 of 1201 characters' "$tmp/out"
+
+# the Mac switches to the first model that knows the language, and stops before any work when none does
+export VIDSCRIBE_OUTDIR="$tmp/languages" PYTHONPATH="$(dirname "$cli")/../tests/stubs" PYTHONDONTWRITEBYTECODE=1
+whisper=mlx-community/whisper-large-v3-turbo-asr-fp16 qwen=mlx-community/Qwen3-ASR-1.7B-8bit
+run 2 "$tmp/tone.wav" -l Klingon
+[[ $(tail -1 "$tmp/err") == 'error: Whisper does not know -l Klingon.'* ]]
+grep -q 'using' "$tmp/err" && exit 1
+run 2 https://example.invalid/talk -l Klingon -m $whisper
+grep -q 'Whisper does not know -l Klingon' "$tmp/err"
+run 2 "$tmp/tone.wav" -l ta --timed -m $qwen
+[[ $(tail -1 "$tmp/err") == "error: Qwen3-ASR does not know -l ta. Use Whisper: vidscribe $tmp/tone.wav -l ta --timed -m $qwen -m $whisper" ]]
+[[ ! -d $VIDSCRIBE_OUTDIR ]]
+for lang in uk Tamil he iw ukr uk-UA; do
+  run 0 "$tmp/tone.wav" -l "$lang"
+  [[ $(head -1 "$tmp/err") == "vidscribe: -l $lang needs Whisper; using $whisper (about 1.6 GB on first use)" ]]
+  grep -q 'ignores -c' "$tmp/err" && exit 1
+done
+[[ $(cat "$tmp/args") == *"--model $whisper"*'--language uk'* ]]
+run 0 "$tmp/tone.wav" -l uk -c Letta
+grep -Fxq 'warning: Whisper on the Mac ignores -c' "$tmp/err"
+grep -Fxq "vidscribe: -l uk needs Whisper; using $whisper (about 1.6 GB on first use)" "$tmp/err"
+for lang in th Hindi zh-CN farsi rus; do
+  run 0 "$tmp/tone.wav" -l "$lang" -c Letta
+  grep -Fxq "vidscribe: -l $lang needs Qwen3-ASR; using $qwen (about 2.5 GB on first use)" "$tmp/err"
+  grep -q 'ignores -c' "$tmp/err" && exit 1
+done
+[[ $(cat "$tmp/args") == *"--language ru "* ]]
+for lang in Mandarin auto eng deu; do
+  run 0 "$tmp/tone.wav" -l "$lang"
+  grep -q 'needs' "$tmp/err" && exit 1
+done
+unset PYTHONPATH
+export VIDSCRIBE_OUTDIR="$tmp/transcripts"
 
 export REAL_FFMPEG
 REAL_FFMPEG=$(command -v ffmpeg)

@@ -9,13 +9,13 @@ import wave
 import numpy as np
 
 
-def pieces(audio):
+def pieces(audio, most=35):  # up to most seconds, cut at the quietest 0.1 s of the last 5 s
     while audio.tell() < audio.getnframes():
         start = audio.tell()
-        samples = np.frombuffer(audio.readframes(35 * 16000), '<i2').astype(np.float32) / 32768
+        samples = np.frombuffer(audio.readframes(most * 16000), '<i2').astype(np.float32) / 32768
         if audio.tell() < audio.getnframes():
-            energy = (samples[30 * 16000:] ** 2).reshape(-1, 1600).sum(1)
-            end = 30 * 16000 + 1600 * int(energy.argmin())
+            energy = (samples[(most - 5) * 16000:] ** 2).reshape(-1, 1600).sum(1)
+            end = (most - 5) * 16000 + 1600 * int(energy.argmin())
             samples = samples[:end]
             audio.setpos(start + end)
         yield start / 16000, samples
@@ -155,7 +155,12 @@ def whisper_language(language):
         return None
     name = language.lower()
     code = {'mandarin': 'zh', 'cantonese': 'yue', 'filipino': 'tl', 'fil': 'tl',
-            'javanese': 'jw', 'jv': 'jw', 'hawaiian': 'haw'}.get(name, name)
+            'javanese': 'jw', 'jv': 'jw', 'hawaiian': 'haw',
+            # names Whisper uses that pycountry lacks or gives another code
+            'castilian': 'es', 'flemish': 'nl', 'greek': 'el', 'haitian creole': 'ht', 'letzeburgesch': 'lb',
+            'malay': 'ms', 'moldavian': 'ro', 'moldovan': 'ro', 'myanmar': 'my', 'nepali': 'ne', 'nynorsk': 'nn',
+            'occitan': 'oc', 'pashto': 'ps', 'punjabi': 'pa', 'sinhalese': 'si', 'swahili': 'sw',
+            'valencian': 'ca'}.get(name, name)
     if code not in _LANGUAGE_CODES:
         try:
             code = pycountry.languages.lookup(code).alpha_2
@@ -182,6 +187,7 @@ def cuda_ready():
 
 def whisper(audio, model, language, context, diagnostics):
     from faster_whisper import BatchedInferencePipeline, WhisperModel, available_models, download_model
+    from faster_whisper.vad import VadOptions, get_speech_timestamps
 
     if model not in available_models():
         sys.exit('vidscribe: unknown Linux model')
@@ -193,15 +199,52 @@ def whisper(audio, model, language, context, diagnostics):
     path = download_model(model)
     samples = np.frombuffer(audio.readframes(audio.getnframes()), '<i2').astype(np.float32)
     samples /= 32768
+    audio.rewind()
+    # faster-whisper's default drops quiet speakers with its voice detector and then joins the rest into 30 s chunks, where
+    # Whisper skips some of it. So give it pieces of up to 10 s, leaving out only those below -60 dB.
+    spans = [dict(start=start, end=start + len(piece) / 16000) for start, piece in pieces(audio, 10)
+             if np.abs(piece).max() > 0.001]
+    if not spans:
+        return []
+
+    # The part of a span with a voice, and 1 s around it. Under 0.1 s of voice is an engine or a bird. The detector hears each span
+    # alone and at one level, because next to a loud speaker it misses a quiet one.
+    def voiced(span):
+        part = samples[int(span['start'] * 16000):int(span['end'] * 16000)]
+        part = part * (0.08 / np.sqrt((part ** 2).mean() + 1e-12))
+        found = get_speech_timestamps(part, VadOptions(min_speech_duration_ms=100, min_silence_duration_ms=160, speech_pad_ms=1000))
+        return [dict(start=span['start'] + found[0]['start'] / 16000, end=span['start'] + found[-1]['end'] / 16000)] if found else []
 
     def run(device, compute_type):
         engine = WhisperModel(path, device=device, compute_type=compute_type, cpu_threads=4)
         if not engine.model.is_multilingual and language not in (None, 'en'):
             sys.exit('vidscribe: English-only model')
-        segments, _ = BatchedInferencePipeline(model=engine).transcribe(
-            samples, language=language, hotwords=context, beam_size=1, batch_size=4,
-            multilingual=language is None and engine.model.is_multilingual)
-        return [dict(start=s.start, end=s.end, text=s.text.strip()) for s in segments if s.text.strip()]
+        pipeline = BatchedInferencePipeline(model=engine)
+
+        def cues(spans):
+            spans = [v for s in spans for v in voiced(s)]  # in pauses, noise and music Whisper writes "Thank you." or worse
+            segments, found = [], []
+            for i in range(0, len(spans), 64):  # faster-whisper holds the features of all the pieces it is given
+                segments += pipeline.transcribe(
+                    samples, clip_timestamps=spans[i:i + 64], language=language, hotwords=context, beam_size=1, batch_size=4,
+                    multilingual=language is None and engine.model.is_multilingual)[0]
+            for s in segments:
+                part = samples[int(s.start * 16000):int(s.end * 16000)]
+                redone = []
+                # Whisper writes at most 224 tokens per piece (220 with long hotwords). Redo a full one in halves, and one it
+                # was unsure of: there it can skip a sentence or repeat a word instead.
+                full = len(s.tokens) >= 220
+                if (full or s.avg_logprob < -0.7) and len(part) >= 4 * 16000:
+                    low, high = len(part) // 4, 3 * len(part) // 4  # cut at the quietest 0.1 s of the middle half
+                    energy = np.convolve(part[low:high] ** 2, np.ones(1600), 'valid')
+                    middle = s.start + (low + int(energy.argmin()) + 800) / 16000
+                    redone = cues([dict(start=s.start, end=middle), dict(start=middle, end=s.end)])
+                if full and not redone:
+                    print(f'warning: transcript cut off in {timestamp(s.start)[:8]}-{timestamp(s.end)[:8]}', file=diagnostics)
+                found += redone or [dict(start=s.start, end=s.end, text=s.text.strip())]
+            return [c for c in found if c['text']]
+
+        return cues(spans)
 
     if cuda_ready():
         try:

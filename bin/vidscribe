@@ -27,14 +27,15 @@ if [[ $OSTYPE == linux* ]] && { [[ -x $VENV/bin/python ]] || ! command -v mlx_au
   DEFAULT=$NANO
   [[ -e $VENV/cohere ]] && DEFAULT=$FULL  # ./install.sh --nvidia
   FALLBACK=turbo
-  HOTWORDS=Whisper
+  HOTWORDS=Whisper GB=1.6
 else
   BACKEND=mlx
   STT=mlx_audio.stt.generate
   PLATFORM='Apple Silicon'
   DEFAULT=mlx-community/cohere-transcribe-2.0-8bit
   FALLBACK=mlx-community/Qwen3-ASR-1.7B-8bit
-  HOTWORDS=Qwen3-ASR
+  HOTWORDS=Qwen3-ASR GB=2.5
+  WHISPER=mlx-community/whisper-large-v3-turbo-asr-fp16
 fi
 MODEL="${VIDSCRIBE_MODEL:-$DEFAULT}"
 OUTDIR="${VIDSCRIBE_OUTDIR:-/tmp/vidscribe/transcripts}"
@@ -50,17 +51,18 @@ if (( ! $# )); then
   echo 'help: vidscribe <file-or-URL> --timed'
   exit 0
 fi
-SRC=; FMT=; LANG_ARG=(); CTX_ARG=(); AFLAG=0; TIMED=0; PREVIEW=0
+ARGS=("$@"); SRC=; FMT=; LANG_ARG=(); CTX_ARG=(); AFLAG=0; TIMED=0; PREVIEW=0
 while (( $# )); do
   case "$1" in
     -h|--help) cat <<HELP
 $usage
+  <file-or-URL>     A playlist, feed or multi-video post gives its first item.
   -a, --audio-only  Skip video retention. URLs request audio only.
   -f FORMAT         txt (default, stdout), srt, vtt or json. txt and srt keep video by default.
   --timed           Print cue times and text. Selects srt.
   --preview         Print up to 1200 characters of txt or --timed. Files stay complete.
-  -o DIR            Transcript directory (default: $OUTDIR)
-  -l LANG           Language name or code (default: auto)
+  -o DIR            Transcript directory (default: $OUTDIR). Files of the same name are replaced.
+  -l LANG           Language name or code (default: auto). Switches models if the default does not know it.
   -c "hotwords"     Bias rare names with $HOTWORDS (default: none)
   -m MODEL          Model ID (default: $MODEL)
   -v, -V, --version Source revision
@@ -107,20 +109,36 @@ IS_COHERE=0
 if [[ $MODEL == "$DEFAULT" || ( $BACKEND == linux && ( $MODEL == "$NANO" || $MODEL == "$FULL" ) ) || ( $BACKEND == mlx && "$(tr '[:upper:]' '[:lower:]' <<< "$MODEL")" == *cohere-transcribe-2* ) ]]; then
   IS_COHERE=1
 fi
-[[ ${#LANG_ARG[@]} -gt 0 && "$(tr '[:upper:]' '[:lower:]' <<< "${LANG_ARG[1]}")" == auto ]] && LANG_ARG=()
+LANGUAGE=$(tr '[:upper:]' '[:lower:]' <<< "${LANG_ARG[1]:-}")
+[[ $LANGUAGE == auto ]] && LANG_ARG=()
+LANGUAGE_BASE=${LANGUAGE%%[-_]*}  # zh-CN counts as zh
+SAID=${LANG_ARG[1]:-}
+# Three-letter codes and other names of the common languages.
+CODES=' eng:en zho:zh chi:zh cmn:zh jpn:ja kor:ko vie:vi ara:ar deu:de ger:de fra:fr fre:fr ita:it spa:es por:pt nld:nl dut:nl pol:pl
+ ell:el gre:el ind:id rus:ru tha:th tur:tr hin:hi msa:ms may:ms swe:sv dan:da fin:fi ces:cs cze:cs tgl:tl fas:fa per:fa farsi:fa
+ ron:ro rum:ro hun:hu mkd:mk mac:mk ukr:uk heb:he iw:he tam:ta tel:te ben:bn urd:ur mar:mr guj:gu kan:kn mal:ml pan:pa swa:sw
+ bul:bg srp:sr hrv:hr slk:sk slo:sk slv:sl lit:lt lav:lv est:et nor:no cat:ca '
+CODES=${CODES//$'\n'/}
+if [[ $CODES == *" $LANGUAGE_BASE:"* ]]; then
+  code=${CODES#*" $LANGUAGE_BASE:"}; code=${code%% *}
+  LANGUAGE=$code${LANGUAGE#"$LANGUAGE_BASE"}; LANGUAGE_BASE=$code; LANG_ARG=(--language "$LANGUAGE")
+fi
+KNOWS=whisper  # the first model that knows the language
+case $LANGUAGE_BASE in
+  ''|auto|en|english|zh|chinese|mandarin|ja|japanese|ko|korean|vi|vietnamese|ar|arabic|de|german|fr|french|it|italian|es|spanish|pt|portuguese|nl|dutch|pl|polish|el|greek) KNOWS=cohere;;
+  yue|cantonese|id|indonesian|ru|russian|th|thai|tr|turkish|hi|hindi|ms|malay|sv|swedish|da|danish|fi|finnish|cs|czech|fil|tl|filipino|fa|persian|ro|romanian|hu|hungarian|mk|macedonian) KNOWS=qwen;;
+esac
+WHY=""
 if (( IS_COHERE )); then
-  WHY=""
   (( ${#CTX_ARG[@]} )) && WHY="-c"
-  if (( ${#LANG_ARG[@]} )); then
-    case "$(tr '[:upper:]' '[:lower:]' <<< "${LANG_ARG[1]}")" in
-      en|english|zh|chinese|mandarin|ja|japanese|ko|korean|vi|vietnamese|ar|arabic|de|german|fr|french|it|italian|es|spanish|pt|portuguese|nl|dutch|pl|polish|el|greek) ;;
-      *) WHY="-l ${LANG_ARG[1]}";;
-    esac
-  fi
-  if [[ -n "$WHY" ]]; then
+  [[ $KNOWS != cohere || $LANGUAGE != "$LANGUAGE_BASE" ]] && WHY="-l $SAID"
+  if [[ -n $WHY ]]; then
     MODEL="$FALLBACK"; IS_COHERE=0
-    echo "vidscribe: $WHY needs $HOTWORDS; using $MODEL" >&2
+    if [[ $BACKEND == mlx && $KNOWS == whisper ]]; then MODEL="$WHISPER"; HOTWORDS=Whisper; GB=1.6; fi
   fi
+elif [[ $BACKEND == mlx && $KNOWS == whisper && $(tr '[:upper:]' '[:lower:]' <<< "$MODEL") == *qwen3-asr* ]]; then
+  # it would write the language in another one's script (Tamil in Hindi letters)
+  invalid "Qwen3-ASR does not know -l $SAID. Use Whisper: vidscribe$(printf ' %q' "${ARGS[@]}") -m $WHISPER"
 fi
 # keep the video for txt and srt runs, unless -a (vtt/json give a transcript only)
 WANT_VIDEO=0
@@ -129,6 +147,28 @@ WANT_VIDEO=0
 # a plugin install puts this script on PATH without running install.sh
 need() { command -v "$1" >/dev/null || fail "missing $1. Run ./install.sh (https://github.com/SamuelZ12/vidscribe#install)"; }
 need ffmpeg; need ffprobe
+stt_python() { if [[ $BACKEND == mlx ]]; then sed -n '1s/^#!//p' "$(command -v "$STT")"; else echo "$STT"; fi; }
+
+if [[ $BACKEND == mlx && $(tr '[:upper:]' '[:lower:]' <<< "$MODEL") == *whisper* ]]; then
+  if (( ${#LANG_ARG[@]} )); then
+    # Whisper silently detects the language when it does not know the one given. So look it up in mlx-audio's own table first.
+    need "$STT"
+    LOOKUP='
+import sys
+from mlx_audio.stt.models.whisper.tokenizer import LANGUAGES, TO_LANGUAGE_CODE
+lang = sys.argv[1]
+code = lang if lang in LANGUAGES else dict(TO_LANGUAGE_CODE, filipino="tl").get(lang)
+sys.exit(2) if code is None else print(code)
+'
+    CODE=$("$(stt_python)" -c "$LOOKUP" "$LANGUAGE_BASE" 2>/dev/null) || {
+      [[ $? == 2 ]] && invalid "Whisper does not know -l $SAID. Use a name or code such as -l uk, or -l auto"
+      fail 'transcription installation incomplete. Rerun ./install.sh'
+    }
+    LANG_ARG=(--language "$CODE")
+  fi
+  (( ${#CTX_ARG[@]} )) && echo 'warning: Whisper on the Mac ignores -c' >&2
+fi
+[[ -n $WHY ]] && echo "vidscribe: $WHY needs $HOTWORDS; using $MODEL (about $GB GB on first use)" >&2
 
 mkdir -p "$OUTDIR" 2>/dev/null && [[ -w $OUTDIR ]] || fail "cannot write $OUTDIR. Use -o <writable-dir>"
 TMP="$(mktemp -d 2>/dev/null)" || fail "cannot create temporary files. Check TMPDIR and free space"; trap 'rm -rf "$TMP"' EXIT
@@ -136,26 +176,52 @@ TMP="$(mktemp -d 2>/dev/null)" || fail "cannot create temporary files. Check TMP
 if [[ "$SRC" =~ ^https?:// ]]; then
   need yt-dlp
   if (( WANT_VIDEO )); then
+    VIDEOS=/tmp/vidscribe/videos
+    mkdir -p $VIDEOS 2>/dev/null && [[ -w $VIDEOS ]] || fail "cannot write $VIDEOS. Use -a for the transcript only"
     FORMATS="bv*[height<=720]+ba/b[height<=720]/b/bv[height<=720]/bv/ba"
   else
-    FORMATS="ba/b"
+    FORMATS="ba[format_id!=audio]/b/ba"  # TikTok's "audio" format is the song, not the video's sound
   fi
   # Probe the downloaded streams before asking ffmpeg to extract audio.
   # --no-playlist: a watch?v=…&list=… link fetches that one video, not the whole playlist.
-  IN="$(yt-dlp -q --no-warnings --no-playlist --no-simulate --no-mtime --print after_move:filepath \
-    -f "$FORMATS" --merge-output-format mp4 -o "$TMP/%(id)s.%(ext)s" "$SRC" </dev/null 2>"$TMP/download")" || {
+  # -I 1: only the first item of a playlist, feed or multi-video post. The count is NA if the site gives none; without
+  # an index the link is a single item.
+  # By default yt-dlp retries a stream piece without a pause and then leaves it out without a word. Pause up to 75 s in all.
+  # If it stays lost, go on without it and warn: a stream can also list a last piece that never existed. -v is for the count.
+  PIECES=(--abort-on-unavailable-fragments --retry-sleep fragment:exp=1:10)
+  fetch() {
+    yt-dlp -q --no-warnings --no-playlist -I 1 "${PIECES[@]}" \
+      --no-simulate --no-mtime --print after_move:filepath --print 'after_move:%(playlist_count)s %(playlist_index)s' \
+      -f "$FORMATS" --merge-output-format mp4 -o "$TMP/%(id)s.%(ext)s" "$SRC" </dev/null 2>"$TMP/download"
+  }
+  # YouTube now and then answers one 403 and serves the same request a moment later.
+  one_403() { grep -q 'HTTP Error 403' "$TMP/download" && ! grep -q 'fragment' "$TMP/download"; }
+  # by piece count, for the video and the audio on their own: not every site gives a duration
+  lost() { awk '/Total fragments: /{all=$NF; n=0} /Skipping fragment/{if (!lost) lost="some"; if (2 * ++n > all) lost="most"} END{print lost}' "$TMP/download"; }
+  IN="$(fetch)" || { one_403 && sleep 2 && IN="$(fetch)"; } || {
+    grep -q 'fragment .* not found' "$TMP/download" && PIECES=(-v --skip-unavailable-fragments --fragment-retries 1 --retry-sleep fragment:1) && IN="$(fetch)" && {
+      LOST=$(lost)
+      [[ $LOST != most ]] || fail 'the site did not serve most of the stream. Try again later or pass a local file'
+      [[ -z $LOST ]] || echo 'warning: the site did not serve every piece of the stream. Parts of the transcript may be missing, and later cue times may be early' >&2
+    }
+  } || {
     if grep -Eqi 'login required|sign in|private video|video is private|only available for registered users|cookies for the authentication|HTTP Error 403' "$TMP/download"; then
       fail 'access denied. Pass a local copy of the media instead'
     fi
     fail 'download failed. Check the URL and connection or pass a local file'
   }
-  IN="${IN%%$'\n'*}"  # first file only (an X post with several videos is still a playlist)
+  ITEMS="${IN##*$'\n'}"; IN="${IN%%$'\n'*}"
   [[ -f $IN ]] || fail "no media downloaded. Pass a direct media URL or local file"
-  NAME="$(basename "${IN%.*}")"
+  case $ITEMS in
+    1\ *|*' NA') ;;
+    NA*) echo "warning: this link is a list. Only its first item was transcribed. Pass the other items' own links" >&2;;
+    *) echo "warning: this link has ${ITEMS% *} items. Only the first was transcribed. Pass the other items' own links" >&2;;
+  esac
 else
-  IN="$SRC"; NAME="$(basename "${SRC%.*}")"
+  IN="$SRC"
 fi
-OUT="$OUTDIR/$NAME"
+BASE="$(basename "$IN")"; NAME="${BASE%.*}"  # only the file name: a folder may have a dot too
+OUT="$OUTDIR/${NAME:-$BASE}"
 AUDIO="$(ffprobe -v quiet -select_streams a:u -show_entries stream=index -of csv=p=0 "$IN" || true)"
 KEEP_VIDEO=0; VIDEO=""
 if (( WANT_VIDEO )) || [[ -z "$AUDIO" ]]; then
@@ -169,12 +235,40 @@ if [[ -z "$AUDIO" ]]; then
   elif (( ! KEEP_VIDEO )); then
     fail 'no audio track to transcribe. Omit -a and use -f txt to keep the video'
   fi
-  { : > "$OUT.srt"; } 2>/dev/null || fail "cannot write $OUT.srt. Use -o <writable-dir>"
+  : > "$TMP/result.srt"
   RUNFMT=srt; DUR=; PYTHON=python3
 else
   need "$STT"
   WAV="$TMP/in16k.wav"
-  ffmpeg -nostdin -loglevel error -y -i "$IN" -ac 1 -ar 16000 "$WAV" 2>"$TMP/decode" || fail 'cannot decode audio. Check free space or pass a playable local copy'
+  REPORT=$(sed "s/[\\\\:']/\\\\&/g; s/%/%%/g" <<< "$TMP/report")  # ffmpeg reads these characters itself
+  decode() {
+    FFREPORT="file=$REPORT:level=40" ffmpeg -nostdin -loglevel error -y -i "$IN" "$@" -ac 1 -ar 16000 "$WAV" 2>"$TMP/decode"
+  }
+  # Fill a late start or a hole of over 0.1 s with silence, so cue times match the video.
+  FILTER=(-af aresample=async=1:min_comp=0.1:first_pts=0); TRACK=(); JUMP=
+  if ! decode "${FILTER[@]}"; then
+    # ffmpeg can pick an iPhone's spatial track, which it cannot decode, over the AAC track that ffprobe found usable
+    TRACK=(-map "0:${AUDIO%%[!0-9]*}")
+    # and hours of silence can fill the disk
+    decode "${FILTER[@]}" "${TRACK[@]}" || { TRACK=(); JUMP=2; }
+  fi
+  # The filter goes wrong where times jump: it drops speech after a jump back (recordings joined end to end), fills a
+  # broken timestamp with hours of silence, and after a change of format (an ad, joined mp3s) adds all the time so far again.
+  # So keep its output only if it cut at most 0.5 s, filled at most an hour and was never rebuilt. A rebuild alone needs no warning.
+  # The log counts cut samples at the output rate and filled ones at the input rate.
+  [[ -n $JUMP ]] || JUMP=$(awk 'BEGIN {rate = 48000}
+    /Parsed_aresample_0.* -> / {builds++; if (match($0, / r:[0-9]+/)) rate = substr($0, RSTART + 3, RLENGTH - 3)}
+    /discarding .* audio samples/ {cut += $(NF-2) / 16000}
+    /adding .* samples of silence/ {fill += $(NF-4) / rate}
+    END {print (builds > 1 ? 1 + (cut > 0.5) : 2 * (cut > 0.5 || fill > 3600))}' "$TMP/report" 2>/dev/null || echo 0)
+  if (( JUMP )); then
+    decode ${TRACK[@]+"${TRACK[@]}"} || fail 'cannot decode audio. Check free space or pass a playable local copy'
+    (( JUMP == 2 )) && echo 'warning: audio timestamps jump. All speech is kept, but cue times may not match the video' >&2
+  fi
+  TRACKS=$(grep -Eo '^[0-9]+' <<< "$AUDIO" | sort -nu | tr '\n' ' ')
+  if [[ $TRACKS == *' '*' ' ]]; then
+    echo "warning: $(wc -w <<< "$TRACKS" | tr -d ' ') audio tracks (streams ${TRACKS% }). Only one was transcribed. Extract one with: ffmpeg -i <file> -map 0:<stream> <track>.wav" >&2
+  fi
   if [[ -s $TMP/decode ]]; then echo 'warning: audio decoding errors. Parts of the transcript may be missing' >&2; fi
   DUR="$(ffprobe -v quiet -show_entries format=duration -of csv=p=0 "$WAV")" || fail 'cannot read audio duration. Pass a playable local copy'
   RUNFMT="$FMT"; (( KEEP_VIDEO )) && RUNFMT="srt"
@@ -183,17 +277,28 @@ else
   # file a budget that never binds, and cap each ~30 s piece at 25 tok/s instead (real speech peaks ~16).
   # A piece that hits its cap was cut off (the end token is never counted): split it at its quietest
   # point and redo the halves, so a loop shrinks to a few seconds; one still capped under 8 s is warned.
-  PYTHON="$STT"
-  if [[ $BACKEND == mlx ]]; then PYTHON="$(sed -n '1s/^#!//p' "$(command -v "$STT")")"; fi
+  PYTHON="$(stt_python)"
   MAXTOK="$(awk -v d="$DUR" 'BEGIN{ printf "%d", 8192 + 32*d }')"
   # Pieces decoded 32 at a time: 2.6x faster on a 64-min talk, 6.1 GB peak GPU memory; 8 fits Macs under 16 GB.
   BATCH=8
   if [[ $BACKEND == mlx ]] && (( $(sysctl -n hw.memsize 2>/dev/null || echo 0) >= 16 * 1024 ** 3 )); then BATCH=32; fi
   if ! VIDSCRIBE_BACKEND=$BACKEND IS_COHERE=$IS_COHERE "$PYTHON" - --model "$MODEL" --audio "$WAV" --output-path "$TMP/result" --format "$RUNFMT" --max-tokens "$MAXTOK" --max-parallel-segments "$BATCH" \
     ${LANG_ARG[@]+"${LANG_ARG[@]}"} ${CTX_ARG[@]+"${CTX_ARG[@]}"} 3>&2 >"$TMP/model" 2>&1 <<'PY'
-import sys, time, json, os
+import functools, itertools, json, os, sys, time
 diagnostics = os.fdopen(3, "w", buffering=1)
 import numpy as np
+def quietest(audio, sr):  # middle of the quietest 100 ms in the middle half
+    lo, hi, w = len(audio) // 4, 3 * len(audio) // 4, sr // 10
+    return lo + int(np.argmin(np.convolve(np.square(audio[lo:hi], dtype=np.float32), np.ones(w), "valid"))) + w // 2
+def pieces(wav, sr, most):  # spans of up to most seconds, cut at the quietest 0.1 s of the last 5 s (mlx-audio's split for Cohere)
+    spans, pos = [], 0
+    while pos < len(wav):
+        end = min(pos + most * sr, len(wav))
+        if end < len(wav):
+            e = np.square(np.array(wav[end - 5 * sr:end], dtype=np.float32)).reshape(-1, sr // 10).sum(axis=1)
+            end = end - 5 * sr + int(np.argmin(e)) * (sr // 10)
+        spans.append((pos, end)); pos = end
+    return spans
 AUTO = "--language" not in sys.argv  # no -l: detect the language of every piece (mlx-audio would force "en")
 # --- Cohere Transcribe 2 ---
 COHERE = dict(english="en", chinese="zh", mandarin="zh", japanese="ja", korean="ko", vietnamese="vi", arabic="ar",
@@ -241,13 +346,7 @@ if is_cohere:
         sr, c = self.sample_rate, self.config
         wav = load_audio(str(audio), sr=sr) if isinstance(audio, str) else mx.array(audio, dtype=mx.float32)
         prompt = self.prompt_tokens(language or "auto", "clean")
-        spans, pos = [], 0  # upstream's split: 35 s pieces, cut at the quietest 0.1 s of the last 5 s
-        while pos < len(wav):
-            end = min(pos + 35 * sr, len(wav))
-            if end < len(wav):
-                e = np.square(np.array(wav[end - 5 * sr:end], dtype=np.float32)).reshape(-1, 1600).sum(axis=1)
-                end = end - 5 * sr + int(np.argmin(e)) * 1600
-            spans.append((pos, end)); pos = end
+        spans = pieces(wav, sr, 35)
         segs, texts, gen = [], [], 0
         for b0 in range(0, len(spans), max_parallel_segments):
             group = spans[b0:b0 + max_parallel_segments]
@@ -324,8 +423,7 @@ try:
             span = "-".join(time.strftime("%H:%M:%S", time.gmtime(t / sr)) for t in (start, start + len(audio)))
             print(f"warning: transcript cut off in {span} (likely a repetition loop)", file=diagnostics)
             return text, p, g
-        lo, hi, w = len(audio) // 4, 3 * len(audio) // 4, sr // 10  # quietest 100 ms in the middle half
-        cut = lo + int(np.argmin(np.convolve(np.square(audio[lo:hi], dtype=np.float32), np.ones(w), "valid"))) + w // 2
+        cut = quietest(audio, sr)
         t1, p1, g1 = run(self, audio[:cut], start, max_tokens, kw)
         t2, p2, g2 = run(self, audio[cut:], start + cut, max_tokens - g1, kw)
         t2 = self.extract_language(t2)[1] if t2.startswith("language ") else t2  # one language tag per piece
@@ -398,18 +496,68 @@ if is_cohere:
     from mlx_audio.stt.models.cohere_asr_v2.alignment import WordAligner, _is_chinese_or_japanese_script as cjk_text
     CO.Model.generate = cohere_generate
 # --- end Cohere Transcribe 2 ---
-# --- language normalisation (#22) ---
-# Whisper silently ignores a language it doesn't know ("-l English", "-l EN") and detects the language
-# instead, so map names to codes with mlx-audio's own Whisper table and refuse anything else.
-if not AUTO and "whisper" in sys.argv[sys.argv.index("--model") + 1].lower():
-    from mlx_audio.stt.models.whisper.tokenizer import LANGUAGES, TO_LANGUAGE_CODE
-    i = sys.argv.index("--language") + 1
-    lang = sys.argv[i].lower()
-    code = lang if lang in LANGUAGES else dict(TO_LANGUAGE_CODE, filipino="tl").get(lang)
-    if code is None:
-        sys.exit(f"vidscribe: Whisper does not know language {sys.argv[i]!r}; use a code (uk) or a name (Ukrainian)")
-    sys.argv[i] = code
-# --- end language normalisation (#22) ---
+# --- Whisper windows ---
+def in_pieces(generate, load_audio, sr=16000):
+    # In a 30 s window Whisper often stops at a pause or a new speaker, and always after 224 tokens (about 15 s of Hindi).
+    # mlx-audio can then move on to the next window and lose the rest. So give it pieces of up to 10 s cut at quiet
+    # points. Redo one in halves, down to about 2 s, if it still reaches the limit or if Whisper was unsure: then it can
+    # skip a sentence or repeat a word instead.
+    # In silence, noise and music Whisper writes "Thank you." or worse, so give it only the part with a voice and 1 s around it.
+    try:
+        from mlx_audio.vad.utils import load_model
+        voice = load_model("mlx-community/silero-vad")
+    except Exception:  # no network, no space: more text than was said beats none
+        print("warning: no voice detector (a 2 MB download). Whisper may invent words in pauses", file=diagnostics)
+        voice = None
+    def voiced(x):
+        if not np.abs(x).max() > 0.001:  # -60 dB
+            return 0, 0
+        if voice is None:
+            return 0, len(x)
+        # Under 0.1 s of voice is an engine or a bird. One level per piece: next to a loud speaker the detector misses a quiet one.
+        found = voice.get_speech_timestamps(x * (0.08 / np.sqrt((x ** 2).mean())), sr, min_speech_duration_ms=100,
+                                            min_silence_duration_ms=160, speech_pad_ms=1000)
+        return (found[0]["start"], found[-1]["end"]) if found else (0, 0)
+    def run(self, wav, at, kw):  # at: where wav starts in the file, in samples
+        a, b = voiced(wav)
+        if a == b:
+            return []
+        wav, at = wav[a:b], at + a
+        last = (at + len(wav)) / sr  # Whisper hears 30 s, padded, and can end a cue in the padding
+        segs = [dict(s, start=min(s["start"] + at / sr, last), end=min(s["end"] + at / sr, last))
+                for s in generate(self, wav, **kw).segments]
+        full = sum(len(s["tokens"]) for s in segs) >= 224
+        if full or any(s["avg_logprob"] < -0.7 for s in segs):
+            redone = []
+            if len(wav) >= 4 * sr:
+                cut = quietest(wav, sr)
+                redone = run(self, wav[:cut], at, kw) + run(self, wav[cut:], at + cut, kw)
+            if redone:
+                return redone
+            if full:
+                span = "-".join(time.strftime("%H:%M:%S", time.gmtime(t / sr)) for t in (at, at + len(wav)))
+                print(f"warning: transcript cut off in {span}", file=diagnostics)
+        return segs
+    @functools.wraps(generate)  # mlx-audio reads the signature
+    def whole(self, audio, *, language=None, **kw):
+        # mlx-audio takes text that compresses well for a loop. In UTF-8 dense Tamil does too, and the retries at a higher
+        # temperature wrote random words. So decode once and without the previous window's text, as on Linux.
+        kw.update(temperature=0.0, condition_on_previous_text=False)
+        wav = np.array(load_audio(audio))
+        spans = pieces(wav, sr, 10)
+        if language is None:  # from 30 s, as mlx-audio does, but from the first voice on
+            first = next((a for a, b in spans if any(voiced(wav[a:b]))), None)
+            if first is not None:
+                language = generate(self, wav[first:first + 30 * sr], language=None, **kw).language
+        segs = [s for a, b in spans for s in run(self, wav[a:b], a, dict(kw, language=language))]
+        return STTOutput(text="".join(s["text"] for s in segs), segments=segs, language=language)
+    return whole
+# --- end Whisper windows ---
+if "whisper" in sys.argv[sys.argv.index("--model") + 1].lower():
+    from mlx_audio.stt.models.base import STTOutput
+    from mlx_audio.stt.models.whisper.whisper import Model as Whisper
+    from mlx_audio.stt.utils import load_audio
+    Whisper.generate = in_pieces(Whisper.generate, load_audio)
 # mlx-audio drops --context (not a Qwen3-ASR generate() argument); the model's hotword field is system_prompt
 gen = {"language": None} if AUTO else {}
 if "--context" in sys.argv:
@@ -437,9 +585,6 @@ PY
     fail "transcription failed. Check the model (-m $MODEL), network access for first use and available disk space"
   fi
   [[ -f "$TMP/result.$RUNFMT" ]] || fail 'no transcript produced. Check the model and rerun ./install.sh'
-  if [[ -d "$OUT.$RUNFMT" ]] || ! mv -f "$TMP/result.$RUNFMT" "$OUT.$RUNFMT" 2>/dev/null; then
-    fail 'cannot save transcript. Check free space and -o directory'
-  fi
 fi
 
 VIEW_DURATION=$DUR
@@ -448,7 +593,7 @@ if (( TIMED && KEEP_VIDEO )); then
 fi
 if [[ $RUNFMT != txt ]] || (( PREVIEW )); then
   need "$PYTHON"
-  "$PYTHON" - "$OUT.$RUNFMT" "$OUT.$FMT" "$KEEP_VIDEO" "$TIMED" "$PREVIEW" "$VIEW_DURATION" "$AUDIO" \
+  "$PYTHON" - "$TMP/result.$RUNFMT" "$OUT.$FMT" "$KEEP_VIDEO" "$TIMED" "$PREVIEW" "$VIEW_DURATION" "$AUDIO" \
     3>&2 >"$TMP/view" 2>/dev/null <<'PY' || fail "cannot read or write transcript. Check free space and -o directory"
 import json, os, re, sys
 from pathlib import Path
@@ -485,17 +630,22 @@ if timed == '1' or preview == '1':
         print(text, end='')
 PY
 else
-  LC_ALL=C grep -q '[^[:space:]]' "$OUT.txt" 2>/dev/null || {
-    [[ $? == 1 ]] || fail "cannot read $OUT.txt. Check the -o directory"
-    echo 'speech: none detected' >&2
-  }
+  LC_ALL=C grep -q '[^[:space:]]' "$TMP/result.txt" || echo 'speech: none detected' >&2
 fi
+
+# Print from this run's own copy: another run on a file of the same name may replace $OUT at any time.
+for f in "$TMP"/result.*; do
+  to="$OUT.${f##*.}"; new="$OUTDIR/.vidscribe.$$"
+  { [[ ! -d $to ]] && cp "$f" "$new" && mv -f "$new" "$to"; } 2>/dev/null || {
+    rm -f "$new"; fail 'cannot save transcript. Check free space and -o directory'
+  }
+done
 
 if (( KEEP_VIDEO )); then
   # downloads are bulky: keep them in /tmp (cleared on reboot; pruned at startup after 3 days)
   if [[ "$IN" == "$TMP"/* ]]; then
-    VID="/tmp/vidscribe/videos/$(basename "$IN")"
-    { mkdir -p /tmp/vidscribe/videos && mv -f "$IN" "$VID"; } 2>/dev/null || fail 'cannot save video. Check free space or use -a'
+    VID="$VIDEOS/$BASE"
+    mv -f "$IN" "$VID" 2>/dev/null || fail "cannot save video. Check free space or use -a. The transcript is $OUT.$FMT"
   elif [[ "$IN" == /* ]]; then VID="$IN"
   else VID="$PWD/$IN"
   fi
@@ -505,12 +655,12 @@ fi
 # truncation check: model has silently stopped early on long media before
 # (Qwen3-ASR only: Cohere's cues end where speech ends, so trailing applause would trip it, and each of its
 # pieces has its own token cap, which warns above)
-if [[ $BACKEND == mlx && -n "$AUDIO" && $RUNFMT == srt && -f "$OUT.srt" ]] && (( ! IS_COHERE )); then
-  LAST="$(awk '/-->/ {split($0,a,"-->"); split(a[2],t,/[:,]/); last=t[1]*3600+t[2]*60+t[3]+t[4]/1000} END {print last+0}' "$OUT.srt")"
+if [[ $BACKEND == mlx && -n "$AUDIO" && $RUNFMT == srt ]] && (( ! IS_COHERE )); then
+  LAST="$(awk '/-->/ {split($0,a,"-->"); split(a[2],t,/[:,]/); last=t[1]*3600+t[2]*60+t[3]+t[4]/1000} END {print last+0}' "$TMP/result.srt")"
   awk -v l="${LAST:-0}" -v d="$DUR" 'BEGIN{ if (d-l > 30) printf "WARNING: last cue %.0fs < duration %.0fs; transcript ends early\n", l, d }' >&2
 fi
 
 echo "transcript: $OUT.$FMT" >&2
 if (( TIMED || PREVIEW )); then cat "$TMP/view"
-elif [[ $FMT == txt ]]; then cat "$OUT.txt"; fi
+elif [[ $FMT == txt ]]; then cat "$TMP/result.txt"; fi
 exit 0

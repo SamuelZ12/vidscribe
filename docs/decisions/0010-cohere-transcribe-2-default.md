@@ -27,6 +27,7 @@ Cohere released Transcribe 2 on 2026-12-07: a 2B speech model under Apache 2.0, 
 
 ## Consequences
 - Auto-detection covers only Cohere's 14 languages. Speech in another language (Thai, Hindi, Russian, ...) needs `-l <lang>`, or the transcript comes out wrong.
+- Since 2026-12-31 `-l` with a language that neither Cohere nor Qwen3-ASR knows (Tamil, Ukrainian, Hebrew, ...) runs Whisper Turbo, as on Linux. Qwen3-ASR wrote Tamil, Bengali and Telugu in Hindi letters without a warning, and Whisper made [fewer errors in Ukrainian and Hebrew](../measurements.md#whisper-in-short-pieces). It takes no hotwords on Mac.
 - `-l en` no longer keeps English terms in Latin script for Hindi speech. Use `-m mlx-community/Qwen3-ASR-1.7B-8bit -l en` for that.
 - Cue ends follow speech, so trailing applause or music no longer means the transcript ended early. The "ends early" check now runs only for Qwen3-ASR.
 - Needs mlx-audio 0.6.10 or later. The Qwen3-ASR hooks still apply there: 5.00% on the talk, against 4.95% on 0.5.7.
