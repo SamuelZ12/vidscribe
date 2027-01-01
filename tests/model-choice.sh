@@ -32,3 +32,15 @@ check fallback -l Hindi
 check fallback -c "Letta, Qwen"
 check cohere -l AuTo
 check fallback -m "$explicit" -c "Letta"
+
+if [[ $OSTYPE != linux* ]]; then
+  # Told the language, Qwen3-ASR writes the hotwords down for a piece of noise.
+  ffmpeg -nostdin -loglevel error -f lavfi -i anoisesrc=color=pink:seed=1:amplitude=0.03:duration=60:sample_rate=16000 "$tmp/noise.wav"
+  ffmpeg -nostdin -loglevel error -i "$tmp/hi.aiff" -i "$tmp/noise.wav" -i "$tmp/hi.aiff" -filter_complex "concat=n=3:v=0:a=1" -ar 16000 "$tmp/mix.wav"
+  for file in noise mix; do
+    "$cli" "$tmp/$file.wav" -a -l en -c "Parakeet, Letta, Qwen, Supabase, Vercel" > /dev/null 2>&1
+    [[ -f "$tmp/text/$file.txt" ]] && ! grep -qi supabase "$tmp/text/$file.txt" || { echo "hotwords written over noise in $file" >&2; exit 1; }
+  done
+  [[ $(grep -oi "this is a test" "$tmp/text/mix.txt" | wc -l) -eq 2 ]] || { echo "speech beside noise lost" >&2; exit 1; }
+  echo "ok: hotwords stay out of noise"
+fi

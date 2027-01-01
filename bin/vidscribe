@@ -284,12 +284,18 @@ else
   if [[ $BACKEND == mlx ]] && (( $(sysctl -n hw.memsize 2>/dev/null || echo 0) >= 16 * 1024 ** 3 )); then BATCH=32; fi
   if ! VIDSCRIBE_BACKEND=$BACKEND IS_COHERE=$IS_COHERE "$PYTHON" - --model "$MODEL" --audio "$WAV" --output-path "$TMP/result" --format "$RUNFMT" --max-tokens "$MAXTOK" --max-parallel-segments "$BATCH" \
     ${LANG_ARG[@]+"${LANG_ARG[@]}"} ${CTX_ARG[@]+"${CTX_ARG[@]}"} 3>&2 >"$TMP/model" 2>&1 <<'PY'
-import functools, itertools, json, os, sys, time
+import functools, itertools, json, os, re, sys, time
 diagnostics = os.fdopen(3, "w", buffering=1)
 import numpy as np
 def quietest(audio, sr):  # middle of the quietest 100 ms in the middle half
     lo, hi, w = len(audio) // 4, 3 * len(audio) // 4, sr // 10
     return lo + int(np.argmin(np.convolve(np.square(audio[lo:hi], dtype=np.float32), np.ones(w), "valid"))) + w // 2
+def echo(text, hotwords):  # told the language, Qwen3-ASR answers silence and noise with the -c list, or as much as fits the cap
+    def plain(x):
+        return re.sub(r"[\s,.;!?，、。；！？،؛؟।]+", "", x).casefold()
+    terms = [t for t in re.split(r"[,;，、；،؛\n]", hotwords or "") if plain(t)]
+    said = plain(text)  # fewer than 4 names may have been spoken
+    return len(terms) >= 4 and len(said) >= len(plain("".join(terms[:4]))) and plain(hotwords).startswith(said)
 def pieces(wav, sr, most):  # spans of up to most seconds, cut at the quietest 0.1 s of the last 5 s (mlx-audio's split for Cohere)
     spans, pos = [], 0
     while pos < len(wav):
@@ -417,6 +423,8 @@ try:
         if cap <= 0:
             return "", 0, 0
         text, p, g = piece(self, audio, max_tokens=cap, **kw)
+        if echo(text, kw.get("system_prompt")):
+            return "", p, g
         if g < cap:
             return text, p, g
         if len(audio) < 8 * sr:
@@ -476,7 +484,9 @@ try:
             del x, embeds, cache, hidden  # free the batch before any retry
             for i, (a, off) in enumerate(group):
                 text, p, g = self._tokenizer.decode(out[i], skip_special_tokens=True), width, len(out[i])
-                if g >= caps[i]:
+                if echo(text, system_prompt):
+                    text = ""
+                elif g >= caps[i]:
                     text, p, g = run(self, a, int(off * sr), max_tokens, dict(
                         sampler=sampler, logits_processors=logits_processors, language=lang, system_prompt=system_prompt))
                 if AUTO and b0 + i and text.startswith("language "):
