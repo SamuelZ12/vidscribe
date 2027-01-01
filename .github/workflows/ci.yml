@@ -25,7 +25,7 @@ jobs:
       - name: Test videos without audio tracks
         run: bash tests/silent-video.sh
       - name: Test subtitle cues
-        run: bash tests/cues.sh
+        run: bash tests/cues.sh && bash tests/hotwords.sh
       - name: Test CLI contracts
         run: bash tests/cli.sh
       - name: Test audio tracks and file names
