@@ -14,6 +14,8 @@ for name, text, hotwords, want in [
     ("three names", "Parakeet, Letta, Qwen.", names, False),
     ("list, then speech", "Parakeet, Letta, Qwen, Supabase, and Vercel are down", names, False),
     ("one Hindi name", "प्रियंका", "प्रियंका, दिल्ली, मुंबई, पुणे", False),
+    ("Hindi list and full stop", "प्रियंका, दिल्ली, मुंबई, पुणे।", "प्रियंका, दिल्ली, मुंबई, पुणे", True),
+    ("Arabic commas", "أحمد، ليلى، عمر، سارة", "أحمد، ليلى، عمر، سارة", True),
     ("one long name", "Jean-Pierre O'Neill de Souza", "Jean-Pierre O'Neill de Souza, Letta, Qwen, Vercel", False),
     ("short list", "Letta, Qwen", "Letta, Qwen", False),
     ("no text", "", names, False),
