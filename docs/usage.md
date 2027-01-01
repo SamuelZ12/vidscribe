@@ -39,7 +39,7 @@ Uninstall by removing `~/.local/bin/vidscribe` and `~/.local/share/vidscribe`. W
 
 ### Mac
 
-Requirements: an Apple Silicon Mac (M1 or later; MLX doesn't run on Intel or Linux), `uv`, `ffmpeg` (with `ffprobe`), `yt-dlp`, [`mlx-audio`](https://github.com/Blaizzy/mlx-audio), and `python3` to write the txt transcript of a video (standard library only; the Xcode Command Line Tools one is enough).
+Requirements: an Apple Silicon Mac (M1 or later; MLX doesn't run on Intel or Linux), `uv`, `ffmpeg` (with `ffprobe`), `yt-dlp`, [`mlx-audio`](https://github.com/Neywa-Labs/mlx-audio), and `python3` to write the txt transcript of a video (standard library only; the Xcode Command Line Tools one is enough).
 
 `install.sh` runs `brew install uv ffmpeg yt-dlp` and `uv tool install --force 'mlx-audio>=0.6.10' --prerelease=allow`, then symlinks `bin/vidscribe` into `~/.local/bin`. To install by hand, run those two commands and put `bin/vidscribe` anywhere on your `PATH`; the script finds `mlx_audio.stt.generate` on `PATH` and also adds `~/.local/bin` and `/opt/homebrew/bin` itself.
 
