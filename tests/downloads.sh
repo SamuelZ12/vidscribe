@@ -35,6 +35,18 @@ name='a lost piece of a stream is left out with a warning'
 NO_PAUSE=1 run 0 "$site/gone/stream.m3u8" -a
 heard 12  # its time is kept as silence
 says 'warning: the site did not serve every piece of the stream'
+says 'later cue times may be early'
+echo "ok: $name"
+
+name='a stream that is mostly lost fails'
+NO_PAUSE=1 run 1 "$site/most/stream.m3u8" -a
+says 'error: the site did not serve most of the stream'
+echo "ok: $name"
+
+name='a piece that comes back late is fetched again'  # after the first fetch gave up on it
+NO_PAUSE=1 run 0 "$site/late/stream.m3u8" -a
+heard 12
+[[ $(cat "$tmp/stderr") == transcript:* ]] || no 'warned about a piece it got'
 echo "ok: $name"
 
 name='one 403 is retried, a lasting one is not hidden'

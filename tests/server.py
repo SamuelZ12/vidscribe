@@ -6,6 +6,7 @@ import sys
 import time
 
 first = {}
+last = {}
 count = collections.Counter()
 
 
@@ -17,7 +18,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         count[self.path] += 1
         status = {'ok': 0, 'denied': 403, 'once': 403 * (count[self.path] == 1),
                   'outage': 429 * (name == 'part1.ts' and now - first[self.path] < 2),
-                  'gone': 404 * (name == 'part1.ts')}[fault]
+                  'gone': 404 * (name == 'part1.ts'), 'most': 404 * (name[:4] == 'part' and name != 'part0.ts'),
+                  'late': 404 * (name == 'part1.ts' and (count[self.path] <= 12 or now - last[self.path] < 0.5))}[fault]
+        last[self.path] = now
         if status:
             return self.send_error(status)
         self.path = '/' + name

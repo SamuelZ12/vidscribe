@@ -176,7 +176,7 @@ if [[ "$SRC" =~ ^https?:// ]]; then
   # -I 1: only the first item of a playlist, feed or multi-video post. The count is NA if the site gives none; without
   # an index the link is a single item.
   # By default yt-dlp retries a stream piece without a pause and then leaves it out without a word. Pause up to 75 s in all.
-  # If it stays lost, go on without it and warn: a stream can also list a last piece that never existed.
+  # If it stays lost, go on without it and warn: a stream can also list a last piece that never existed. -v is for the count.
   PIECES=(--abort-on-unavailable-fragments --retry-sleep fragment:exp=1:10)
   fetch() {
     yt-dlp -q --no-warnings --no-playlist -I 1 "${PIECES[@]}" \
@@ -185,9 +185,14 @@ if [[ "$SRC" =~ ^https?:// ]]; then
   }
   # YouTube now and then answers one 403 and serves the same request a moment later.
   one_403() { grep -q 'HTTP Error 403' "$TMP/download" && ! grep -q 'fragment' "$TMP/download"; }
+  # by piece count, for the video and the audio on their own: not every site gives a duration
+  lost() { awk '/Total fragments: /{all=$NF; n=0} /Skipping fragment/{if (!lost) lost="some"; if (2 * ++n > all) lost="most"} END{print lost}' "$TMP/download"; }
   IN="$(fetch)" || { one_403 && sleep 2 && IN="$(fetch)"; } || {
-    grep -q 'fragment .* not found' "$TMP/download" && PIECES=(--skip-unavailable-fragments --fragment-retries 1) && IN="$(fetch)" &&
-      echo 'warning: the site did not serve every piece of the stream. Parts of the transcript may be missing' >&2
+    grep -q 'fragment .* not found' "$TMP/download" && PIECES=(-v --skip-unavailable-fragments --fragment-retries 1 --retry-sleep fragment:1) && IN="$(fetch)" && {
+      LOST=$(lost)
+      [[ $LOST != most ]] || fail 'the site did not serve most of the stream. Try again later or pass a local file'
+      [[ -z $LOST ]] || echo 'warning: the site did not serve every piece of the stream. Parts of the transcript may be missing, and later cue times may be early' >&2
+    }
   } || {
     if grep -Eqi 'login required|sign in|private video|video is private|only available for registered users|cookies for the authentication|HTTP Error 403' "$TMP/download"; then
       fail 'access denied. Pass a local copy of the media instead'
