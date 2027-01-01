@@ -555,7 +555,7 @@ Seconds are the median wall time of a new process on a local WAV, including mode
 
 2026-12-31. Whisper writes at most 224 tokens for a window of up to 30 s, about 15 s of Hindi. It also often stops at a pause or a new speaker. Both faster-whisper's batched pipeline and mlx-audio can then move on and lose the rest of the window. faster-whisper's voice detector also drops quiet speakers before Whisper hears them.
 
-Both platforms now give Whisper pieces of up to 10 s, cut at quiet points, and skip only pieces below -60 dB. A piece that reaches the limit, or that Whisper was unsure of (mean log probability below -0.7), is redone in halves down to about 2 s. On Linux the voice detector now only decides whether a piece of three tokens or fewer, usually "Thank you.", is noise.
+Both platforms now give Whisper pieces of up to 10 s, cut at quiet points. A piece that reaches the limit, or that Whisper was unsure of (mean log probability below -0.7), is redone in halves down to about 2 s. Of each piece Whisper gets only the part where Silero, a voice detector, hears a voice, and 1 s around it. The detector hears every piece alone and at one level, so a loud speaker does not hide a quiet one.
 
 Ukrainian and Hebrew are the first 50 readable clips of each FLEURS dev set (real speech), joined with 0.7 s pauses into files of 8.5 min. English is 13 LibriSpeech speakers in 9.5 min. In "half quiet" every other 30 s is 34 dB down. Linux ran on four ARM cores of a shared Mac, so its times are rough.
 
@@ -571,9 +571,22 @@ Ukrainian and Hebrew are the first 50 readable clips of each FLEURS dev set (rea
 | Linux, quiet cuts, up to 15 s | 18.8% (181 s) | 45.9% (161 s) | 2.95% (178 s) | |
 | **Linux, quiet cuts, up to 10 s** | **12.4%** (277 s) | **39.5%** (245 s) | 2.74% (298 s) | **10.7%** (316 s) |
 
-- The shipped Linux code, with the halves, scored 12.4%, 40.2% and 2.74% (half quiet was not rerun with them).
-- 10 s pieces take three to four times as long on a CPU, because Whisper pads each to 30 s. We chose them for every language: the voice detector lost almost half the words of the half-quiet English file without a warning. English in heavy noise (0 dB) got worse, 9.8% to 12.5%. No GPU was timed, so the Turbo rows under [NVIDIA H100](#nvidia-h100) describe the old 30 s chunks.
+- With the halves and the voice detector, as shipped, Linux scored 12.9%, 39.5%, 2.7% and 10.6%, and the Mac 12.3%, 39.4%, 2.7% and 9.0%. In that run the half-quiet file had other quiet halves, and the 30 s chunks scored 36.0% on it.
+- 10 s pieces take three to four times as long on a CPU, because Whisper pads each to 30 s. We chose them for every language: the voice detector lost almost half the words of the half-quiet English file without a warning. English in heavy noise (0 dB) got worse, 9.8% to 12.9%. On tightly cut speech without pauses the short pieces cost 2 to 3 points in a review of this change (here Ukrainian went from 9.9% to 11.7%). No GPU was timed, so the Turbo rows under [NVIDIA H100](#nvidia-h100) describe the old 30 s chunks.
 - The FLEURS clips are about 10 s long, which favours 10 s pieces.
+
+**Where nobody speaks.** Whisper writes "Thank you." or a subtitle credit in pauses, noise and music. Invented lines, and word errors where there is a reference. "No detector" is commit `6bc0746`, with 10 s pieces but no voice detector.
+
+| Audio | Linux, 30 s | Linux, no detector | Linux, now | Mac, 30 s | Mac, no detector | Mac, now |
+|---|---:|---:|---:|---:|---:|---:|
+| Russian, 25 s pauses with room noise | 0, 8.3% | 31, 40.9% | 0, 7.2% | 1, 12.7% | 31, 40.9% | 0, 6.6% |
+| Ukrainian, the same | 0, 9.3% | 31, 53.0% | 0, 8.7% | 1, 18.6% | 31, 61.2% | 0, 10.4% |
+| Russian vlog, 11.5 min | 0 | 23 | 0 | 0 | 29 | 0 |
+| Room noise, 2 min | 0 | 16 | 0 | 4 | 16 | 0 |
+| Music, 2 min | 0 | 15 | 2 | 4 | 15 | 3 |
+
+- Of 16 one-word answers 25 dB below the speaker before them, Linux got 0 right with 30 s chunks, 6 with the old rule against short output, and 10 now. At 35 dB it got 2 before and 11 now. The Mac got 5, 8 and 8 at 25 dB.
+- Linux sends Whisper 64 pieces at a time. For 3 hours of audio, with the decoding stubbed, that took 2.4 GB of memory instead of 6.4 GB.
 
 Dense speech, against commit `e4fe092`. Voices are synthetic except where noted. Mac rows are Whisper Turbo.
 
