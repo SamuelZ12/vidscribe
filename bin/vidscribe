@@ -27,14 +27,14 @@ if [[ $OSTYPE == linux* ]] && { [[ -x $VENV/bin/python ]] || ! command -v mlx_au
   DEFAULT=$NANO
   [[ -e $VENV/cohere ]] && DEFAULT=$FULL  # ./install.sh --nvidia
   FALLBACK=turbo
-  HOTWORDS=Whisper
+  HOTWORDS=Whisper GB=1.6
 else
   BACKEND=mlx
   STT=mlx_audio.stt.generate
   PLATFORM='Apple Silicon'
   DEFAULT=mlx-community/cohere-transcribe-2.0-8bit
   FALLBACK=mlx-community/Qwen3-ASR-1.7B-8bit
-  HOTWORDS=Qwen3-ASR
+  HOTWORDS=Qwen3-ASR GB=2.5
   WHISPER=mlx-community/whisper-large-v3-turbo-asr-fp16
 fi
 MODEL="${VIDSCRIBE_MODEL:-$DEFAULT}"
@@ -112,6 +112,17 @@ fi
 LANGUAGE=$(tr '[:upper:]' '[:lower:]' <<< "${LANG_ARG[1]:-}")
 [[ $LANGUAGE == auto ]] && LANG_ARG=()
 LANGUAGE_BASE=${LANGUAGE%%[-_]*}  # zh-CN counts as zh
+SAID=${LANG_ARG[1]:-}
+# Three-letter codes and other names of the common languages.
+CODES=' eng:en zho:zh chi:zh cmn:zh jpn:ja kor:ko vie:vi ara:ar deu:de ger:de fra:fr fre:fr ita:it spa:es por:pt nld:nl dut:nl pol:pl
+ ell:el gre:el ind:id rus:ru tha:th tur:tr hin:hi msa:ms may:ms swe:sv dan:da fin:fi ces:cs cze:cs tgl:tl fas:fa per:fa farsi:fa
+ ron:ro rum:ro hun:hu mkd:mk mac:mk ukr:uk heb:he iw:he tam:ta tel:te ben:bn urd:ur mar:mr guj:gu kan:kn mal:ml pan:pa swa:sw
+ bul:bg srp:sr hrv:hr slk:sk slo:sk slv:sl lit:lt lav:lv est:et nor:no cat:ca '
+CODES=${CODES//$'\n'/}
+if [[ $CODES == *" $LANGUAGE_BASE:"* ]]; then
+  code=${CODES#*" $LANGUAGE_BASE:"}; code=${code%% *}
+  LANGUAGE=$code${LANGUAGE#"$LANGUAGE_BASE"}; LANGUAGE_BASE=$code; LANG_ARG=(--language "$LANGUAGE")
+fi
 KNOWS=whisper  # the first model that knows the language
 case $LANGUAGE_BASE in
   ''|auto|en|english|zh|chinese|mandarin|ja|japanese|ko|korean|vi|vietnamese|ar|arabic|de|german|fr|french|it|italian|es|spanish|pt|portuguese|nl|dutch|pl|polish|el|greek) KNOWS=cohere;;
@@ -120,14 +131,14 @@ esac
 WHY=""
 if (( IS_COHERE )); then
   (( ${#CTX_ARG[@]} )) && WHY="-c"
-  [[ $KNOWS != cohere || $LANGUAGE != "$LANGUAGE_BASE" ]] && WHY="-l ${LANG_ARG[1]}"
+  [[ $KNOWS != cohere || $LANGUAGE != "$LANGUAGE_BASE" ]] && WHY="-l $SAID"
   if [[ -n $WHY ]]; then
     MODEL="$FALLBACK"; IS_COHERE=0
-    if [[ $BACKEND == mlx && $KNOWS == whisper ]]; then MODEL="$WHISPER"; HOTWORDS=Whisper; fi
+    if [[ $BACKEND == mlx && $KNOWS == whisper ]]; then MODEL="$WHISPER"; HOTWORDS=Whisper; GB=1.6; fi
   fi
 elif [[ $BACKEND == mlx && $KNOWS == whisper && $(tr '[:upper:]' '[:lower:]' <<< "$MODEL") == *qwen3-asr* ]]; then
   # it would write the language in another one's script (Tamil in Hindi letters)
-  invalid "Qwen3-ASR does not know -l ${LANG_ARG[1]}. Use Whisper: vidscribe$(printf ' %q' "${ARGS[@]}") -m $WHISPER"
+  invalid "Qwen3-ASR does not know -l $SAID. Use Whisper: vidscribe$(printf ' %q' "${ARGS[@]}") -m $WHISPER"
 fi
 # keep the video for txt and srt runs, unless -a (vtt/json give a transcript only)
 WANT_VIDEO=0
@@ -150,14 +161,14 @@ code = lang if lang in LANGUAGES else dict(TO_LANGUAGE_CODE, filipino="tl").get(
 sys.exit(2) if code is None else print(code)
 '
     CODE=$("$(stt_python)" -c "$LOOKUP" "$LANGUAGE_BASE" 2>/dev/null) || {
-      [[ $? == 2 ]] && invalid "Whisper does not know -l ${LANG_ARG[1]}. Use a name or code such as -l uk, or -l auto"
+      [[ $? == 2 ]] && invalid "Whisper does not know -l $SAID. Use a name or code such as -l uk, or -l auto"
       fail 'transcription installation incomplete. Rerun ./install.sh'
     }
     LANG_ARG=(--language "$CODE")
   fi
   (( ${#CTX_ARG[@]} )) && echo 'warning: Whisper on the Mac ignores -c' >&2
 fi
-[[ -n $WHY ]] && echo "vidscribe: $WHY needs $HOTWORDS; using $MODEL" >&2
+[[ -n $WHY ]] && echo "vidscribe: $WHY needs $HOTWORDS; using $MODEL (about $GB GB on first use)" >&2
 
 mkdir -p "$OUTDIR" 2>/dev/null && [[ -w $OUTDIR ]] || fail "cannot write $OUTDIR. Use -o <writable-dir>"
 TMP="$(mktemp -d 2>/dev/null)" || fail "cannot create temporary files. Check TMPDIR and free space"; trap 'rm -rf "$TMP"' EXIT
