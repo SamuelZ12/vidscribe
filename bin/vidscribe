@@ -234,17 +234,18 @@ else
     FFREPORT="file=$REPORT:level=40" ffmpeg -nostdin -loglevel error -y -i "$IN" "$@" -ac 1 -ar 16000 "$WAV" 2>"$TMP/decode"
   }
   # Fill a late start or a hole of over 0.1 s with silence, so cue times match the video.
-  FILTER=(-af aresample=async=1:min_comp=0.1:first_pts=0); TRACK=()
+  FILTER=(-af aresample=async=1:min_comp=0.1:first_pts=0); TRACK=(); JUMP=
   if ! decode "${FILTER[@]}"; then
     # ffmpeg can pick an iPhone's spatial track, which it cannot decode, over the AAC track that ffprobe found usable
     TRACK=(-map "0:${AUDIO%%[!0-9]*}")
-    decode "${FILTER[@]}" "${TRACK[@]}" || fail 'cannot decode audio. Check free space or pass a playable local copy'
+    # and hours of silence can fill the disk
+    decode "${FILTER[@]}" "${TRACK[@]}" || { TRACK=(); JUMP=2; }
   fi
   # The filter goes wrong where times jump: it drops speech after a jump back (recordings joined end to end), fills a
   # broken timestamp with hours of silence, and after a change of format (an ad, joined mp3s) adds all the time so far again.
   # So keep its output only if it cut at most 0.5 s, filled at most an hour and was never rebuilt. A rebuild alone needs no warning.
   # The log counts cut samples at the output rate and filled ones at the input rate.
-  JUMP=$(awk 'BEGIN {rate = 48000}
+  [[ -n $JUMP ]] || JUMP=$(awk 'BEGIN {rate = 48000}
     /Parsed_aresample_0.* -> / {builds++; if (match($0, / r:[0-9]+/)) rate = substr($0, RSTART + 3, RLENGTH - 3)}
     /discarding .* audio samples/ {cut += $(NF-2) / 16000}
     /adding .* samples of silence/ {fill += $(NF-4) / rate}

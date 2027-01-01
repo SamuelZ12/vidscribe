@@ -47,6 +47,13 @@ heard 6
 says 'audio timestamps jump'
 echo "ok: $name"
 
+name='a long gap that does not fit on the disk is left out'  # half an hour of silence is 58 MB
+make -i whole.webm -c copy -bsf:a 'setts=ts=PTS+if(gte(PTS*TB\,3)\,1800/TB)' gap.webm
+(trap '' XFSZ; ulimit -f 20000; run 0 gap.webm)
+heard 6
+says 'audio timestamps jump'
+echo "ok: $name"
+
 name='a change from 5.1 to stereo adds no time'  # as when a broadcast goes to an ad
 make -f lavfi -i sine=duration=3 -c:a aac -ac 6 show.ts
 make -f lavfi -i sine=duration=3 -c:a aac -ac 2 ad.ts
